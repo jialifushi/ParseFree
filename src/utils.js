@@ -99,3 +99,83 @@ export function computeTimingMeta({
     nextRequestTimeStr: formatBeijingDateTime(nextRequestTime)
   };
 }
+
+/**
+ * 解析 HH:mm 格式时间字符串，无效时默认回退为 21:30
+ */
+export function parseTimeHm(timeStr = "21:30") {
+  const m = String(timeStr || "").trim().match(/^(\d{1,2}):(\d{1,2})$/);
+  if (m) {
+    const hour = Number(m[1]);
+    const minute = Number(m[2]);
+    if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
+      return { hour, minute, normalized: `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}` };
+    }
+  }
+  return { hour: 21, minute: 30, normalized: "21:30" };
+}
+
+/**
+ * 按北京时间每日固定目标时间 (如 21:30) 计算下次拉取时间与倒计时秒数
+ */
+export function computeDailyTargetMeta({
+  targetTimeStr = "21:30",
+  isTodayLocked = false,
+  lastFailedTime = 0,
+  retryCooldownMs = 1800000,
+  nowMs = Date.now()
+} = {}) {
+  const { hour, minute, normalized } = parseTimeHm(targetTimeStr);
+  const bjOffsetMs = 8 * 60 * 60 * 1000;
+  const bjTime = new Date(nowMs + bjOffsetMs);
+  const y = bjTime.getUTCFullYear();
+  const m = bjTime.getUTCMonth();
+  const d = bjTime.getUTCDate();
+  const todayTargetMs = Date.UTC(y, m, d, hour, minute, 0) - bjOffsetMs;
+  const tomorrowTargetMs = Date.UTC(y, m, d + 1, hour, minute, 0) - bjOffsetMs;
+
+  let nextRequestTime = todayTargetMs;
+  if (isTodayLocked || (nowMs >= todayTargetMs && !lastFailedTime)) {
+    nextRequestTime = tomorrowTargetMs;
+  } else if (nowMs >= todayTargetMs && lastFailedTime > 0) {
+    nextRequestTime = lastFailedTime + retryCooldownMs;
+  }
+  const countdownSeconds = Math.max(0, Math.floor((nextRequestTime - nowMs) / 1000));
+  return {
+    nextRequestTime,
+    nextRequestTimeStr: formatBeijingDateTime(nextRequestTime),
+    countdownSeconds,
+    targetTimeStr: normalized
+  };
+}
+
+/**
+ * 解析上游 Subscription-Userinfo 响应头
+ */
+export function parseSubscriptionUserinfo(headerVal = "") {
+  if (!headerVal || typeof headerVal !== "string") return null;
+  const fields = {};
+  for (const part of headerVal.split(";")) {
+    const kv = part.trim().match(/^([a-zA-Z]+)\s*=\s*(-?\d+(?:\.\d+)?)$/);
+    if (kv) fields[kv[1].toLowerCase()] = Number(kv[2]);
+  }
+  if (fields.upload === undefined && fields.download === undefined && fields.total === undefined && fields.expire === undefined) {
+    return null;
+  }
+  const upload = Math.max(0, Number(fields.upload) || 0);
+  const download = Math.max(0, Number(fields.download) || 0);
+  const used = upload + download;
+  const total = Math.max(0, Number(fields.total) || 0);
+  const expire = Number(fields.expire) || 0;
+  const toGb = bytes => (bytes / 1073741824).toFixed(2);
+  const usedGb = toGb(used);
+  const totalGb = total > 0 ? toGb(total) : "0.00";
+  const remainingGb = total > 0 ? toGb(Math.max(0, total - used)) : "-";
+  let expireDate = "长期有效";
+  if (expire > 0) {
+    const expireMs = expire > 1e12 ? expire : expire * 1000;
+    expireDate = formatBeijingDateTime(expireMs).slice(0, 10);
+  }
+  const quotaPart = total > 0 ? `已用 ${usedGb} GB / 总计 ${totalGb} GB (剩余 ${remainingGb} GB)` : `已用 ${usedGb} GB`;
+  return { upload, download, used, total, expire, usedGb, totalGb, remainingGb, expireDate, summaryText: `${quotaPart} · 到期 ${expireDate}` };
+}

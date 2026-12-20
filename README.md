@@ -178,13 +178,41 @@ npm run deploy
 
 ---
 
+## 🧩 独立定时订阅频道（Mihomo / Clash Meta & 小火箭）
+
+与主免费源（`/sub`）**完全独立**的第二订阅频道，控制台内通过双 Tab 切换展示，具备独立节点明细预览、协议统计、关键词筛选与实时倒计时，并**自动复用现有 Bark 配置**（`BARK_SERVER` / `BARK_KEY`），无需重复填写。
+
+### 1. 核心特性
+- **动态日期支持**：支持在订阅链接中使用占位符（`{YYYYMMDD}`、`{YYYY-MM-DD}`、`{YYYY}/{MM}/{DD}`、`{YYYY_MM_DD}`、`{YYYY}`、`{YY}`、`{MM}`、`{M}`、`{DD}`、`{D}`），也可直接粘贴带日期的 URL 自动识别替换，失败时自动向前回退最多 7 天。
+- **双客户端适配**：默认 `auto` 模式优先使用 `mihomo/1.18.10` UA 拉取，若失败或无有效节点自动降级为 `Shadowrocket` UA。
+- **原样 YAML 透传 & 增强解析**：`/extra/clash` 完整保留上游 Mihomo / Clash Meta 策略组与协议参数；`/extra/sub` 与 `/extra/sub?b64=1` 支持增强解析 `VLESS Reality`、`Hysteria2 (obfs/ports)`、`Trojan`、`TUIC`、`AnyTLS` 等协议供小火箭导入。
+- **默认保留原始节点名称**：不篡改独立订阅原始节点名，也支持按需配置可选首节点名称或前缀。
+- **免 KV 每日定时 21:30 拉取**：复用 GitHub Actions 每 30 分钟调用 `/api/cron` + Edge Cache 持久化锁定，默认北京时间 **21:30** 自动拉取一次。
+
+### 2. Cloudflare 环境变量清单
+| 变量名 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| `EXTRA_SUB_URL` | 空 | 独立订阅地址（支持带日期链接或 `{YYYYMMDD}` 模板） |
+| `EXTRA_SUB_NAME` | `独立定时订阅` | 订阅名称（用于控制台与 Bark 通知区分） |
+| `EXTRA_SUB_TIME` | `21:30` | 每日定时拉取时间（北京时间 `HH:mm`） |
+| `EXTRA_SUB_UA` | `auto` | UA 模式：`auto` / `mihomo` / `shadowrocket` |
+| `EXTRA_SUB_MODE` | `auto` | 日期模式：`auto`（自动递增+7天回退） / `fixed`（固定地址） |
+| `EXTRA_FIRST_NODE_NAME` | 空 | 可选：自定义首节点名称（留空保持原名） |
+| `EXTRA_NODE_PREFIX` | 空 | 可选：自定义普通节点前缀（留空保持原名） |
+
+---
+
 ## 📡 订阅接口与参数详解
 
 | 接口 / 参数 | 完整示例 | 用途说明 |
 | :--- | :--- | :--- |
-| **Web 控制台** | `https://your-domain/?token=xxx` | 可视化查看状态、切换模式、调整重试间隔及一键复制 |
-| **通用明文订阅** | `https://your-domain/sub?token=xxx` | **首节点带 02/03 日期标识，其他节点带前缀**，小火箭首选 |
-| **Base64 订阅** | `https://your-domain/sub?b64=1&token=xxx` | 输出 Base64 编码文本，兼容仅识别 Base64 的旧版客户端 |
+| **Web 控制台** | `https://your-domain/?token=xxx` | 双 Tab 可视化面板（`?tab=extra` 直达独立订阅） |
+| **通用明文订阅** | `https://your-domain/sub?token=xxx` | 主免费源明文订阅（首节点带日标识） |
+| **Base64 订阅** | `https://your-domain/sub?b64=1&token=xxx` | 主免费源 Base64 订阅 |
+| **独立订阅 Mihomo YAML** | `https://your-domain/extra/clash?token=xxx` | 原样透传 Clash Meta YAML（含 `Subscription-Userinfo`） |
+| **独立订阅 小火箭 Base64** | `https://your-domain/extra/sub?b64=1&token=xxx` | 解析后的 Base64 节点列表（默认保留原名） |
+| **独立订阅 通用明文** | `https://your-domain/extra/sub?token=xxx` | 解析后的明文节点列表（支持 `?filter=` 筛选） |
+| **独立订阅 预览测试 API** | `https://your-domain/api/extra-preview` | 供网页端即时拉取并预览节点明细 |
 | **自定义重试间隔** | `https://your-domain/sub?retry_interval=15&token=xxx` | 设置失败探测间隔（分钟） |
 | **自定义首节点名称** | `https://your-domain/sub?first_name=我的专线&token=xxx` | 首节点将显示为“我的专线02” |
 | **自定义普通节点前缀** | `https://your-domain/sub?prefix=专线-&token=xxx` | 覆盖默认的“HOS自动化线路 ” |

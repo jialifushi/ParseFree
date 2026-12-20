@@ -128,11 +128,31 @@ export function parseYamlProxies(yamlText) {
 
   function parseBlock(linesArr) {
     const root = {};
-    const stack = [{ indent: -1, obj: root }];
-    for (let rawLine of linesArr) {
-      let line = rawLine;
+    const stack = [{ indent: -1, obj: root, parent: null, key: "" }];
+    for (let rawIdx = 0; rawIdx < linesArr.length; rawIdx++) {
+      let line = linesArr[rawIdx];
       const indent = line.search(/\S/);
-      line = line.replace(/^\s*-\s+/, "").trim();
+      const trimmedRaw = line.trim();
+      if (!trimmedRaw || trimmedRaw.startsWith("#")) continue;
+
+      // 支持 YAML 缩进数组项（例如 alpn:\n  - h2\n  - http/1.1）
+      if (rawIdx > 0 && /^-\s+/.test(trimmedRaw)) {
+        while (stack.length > 1 && indent <= stack[stack.length - 1].indent) {
+          stack.pop();
+        }
+        const top = stack[stack.length - 1];
+        if (top && top.parent && top.key) {
+          if (!Array.isArray(top.parent[top.key])) {
+            top.parent[top.key] = [];
+            top.obj = top.parent[top.key];
+          }
+          const itemVal = trimmedRaw.replace(/^-\s+/, "").trim().replace(/^["\x27]|["\x27]$/g, "");
+          if (itemVal) top.parent[top.key].push(itemVal);
+        }
+        continue;
+      }
+
+      line = trimmedRaw.replace(/^-\s+/, "").trim();
       if (!line || line.startsWith("#")) continue;
 
       const m = line.match(/^([a-zA-Z0-9_-]+)\s*:\s*(.*)$/);
@@ -148,7 +168,7 @@ export function parseYamlProxies(yamlText) {
       if (valStr === "") {
         const newObj = {};
         parent[key] = newObj;
-        stack.push({ indent, obj: newObj });
+        stack.push({ indent, obj: newObj, parent, key });
       } else if (valStr.startsWith("{") && valStr.endsWith("}")) {
         parent[key] = parseFlow(valStr);
       } else if (valStr.startsWith("[") && valStr.endsWith("]")) {
@@ -195,8 +215,9 @@ export function parseSubscription(rawContent) {
     return uris;
   }
 
-  // B. 尝试检测是否为直接的 URI 列表 (包含 vmess://, anytls://, ss:// 等)
-  const uriLines = trimmed.split(/\r?\n/).map(l => l.trim()).filter(l => /^(vmess|vless|ss|ssr|trojan|anytls|hysteria2?|tuic):\/\//i.test(l));
+  // B. 尝试检测是否为直接的 URI 列表 (过滤 STATUS=/REMARKS= 等说明行)
+  const uriReg = /^(vmess|vless|ss|ssr|trojan|anytls|hysteria2?|hy2|tuic):\/\//i;
+  const uriLines = trimmed.split(/\r?\n/).map(l => l.trim()).filter(l => uriReg.test(l));
   if (uriLines.length > 0) {
     return uriLines;
   }
@@ -204,7 +225,7 @@ export function parseSubscription(rawContent) {
   // C. 尝试进行 Base64 解码后再匹配
   try {
     const decoded = fromBase64(trimmed);
-    const decodedLines = decoded.split(/\r?\n/).map(l => l.trim()).filter(l => /^(vmess|vless|ss|ssr|trojan|anytls|hysteria2?|tuic):\/\//i.test(l));
+    const decodedLines = decoded.split(/\r?\n/).map(l => l.trim()).filter(l => uriReg.test(l));
     if (decodedLines.length > 0) {
       return decodedLines;
     }

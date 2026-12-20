@@ -6,16 +6,20 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const rootDir = path.resolve(__dirname, "..");
 
-const utilsCode = fs.readFileSync(path.join(rootDir, "src/utils.js"), "utf8");
-const formatterCode = fs.readFileSync(path.join(rootDir, "src/formatter.js"), "utf8");
-const parserCode = fs.readFileSync(path.join(rootDir, "src/parser.js"), "utf8");
-const scraperCode = fs.readFileSync(path.join(rootDir, "src/scraper.js"), "utf8");
-const barkCode = fs.readFileSync(path.join(rootDir, "src/bark.js"), "utf8");
-const managerCode = fs.readFileSync(path.join(rootDir, "src/manager.js"), "utf8");
-const renamerCode = fs.readFileSync(path.join(rootDir, "src/renamer.js"), "utf8");
-const uiCode = fs.readFileSync(path.join(rootDir, "src/ui.js"), "utf8");
-const authCode = fs.readFileSync(path.join(rootDir, "src/auth.js"), "utf8");
-const indexCode = fs.readFileSync(path.join(rootDir, "src/index.js"), "utf8");
+const modules = [
+  ["1. 通用工具模块", "src/utils.js"],
+  ["2. 协议格式化模块", "src/formatter.js"],
+  ["3. 节点解析模块", "src/parser.js"],
+  ["4. 动态抓取与容错模块", "src/scraper.js"],
+  ["5. 节点名称清洗与重命名模块", "src/renamer.js"],
+  ["6. Bark 推送服务模块", "src/bark.js"],
+  ["7. 订阅源与状态管理模块", "src/manager.js"],
+  ["8. 独立定时订阅管理模块", "src/extra-sub.js"],
+  ["9. 账号密码鉴权模块", "src/auth.js"],
+  ["10. 独立订阅 UI 渲染模块", "src/ui-extra.js"],
+  ["11. UI 渲染模块", "src/ui.js"],
+  ["12. 内部 API 与扩展路由模块", "src/api.js"]
+];
 
 function cleanModule(code) {
   return code
@@ -24,16 +28,15 @@ function cleanModule(code) {
     .trim();
 }
 
-const cleanedUtils = cleanModule(utilsCode);
-const cleanedFormatter = cleanModule(formatterCode);
-const cleanedParser = cleanModule(parserCode);
-const cleanedScraper = cleanModule(scraperCode);
-const cleanedBark = cleanModule(barkCode);
-const cleanedManager = cleanModule(managerCode);
-const cleanedRenamer = cleanModule(renamerCode);
-const cleanedUi = cleanModule(uiCode);
-const cleanedAuth = cleanModule(authCode);
-const cleanedIndex = indexCode.replace(/^import\s+[\s\S]*?from\s+['"][^'"]+['"];?/gm, "").trim();
+const sections = modules.map(([label, relPath]) => {
+  const raw = fs.readFileSync(path.join(rootDir, relPath), "utf8");
+  return `// ==================== ${label} ====================\n${cleanModule(raw)}`;
+});
+
+const cleanedIndex = fs
+  .readFileSync(path.join(rootDir, "src/index.js"), "utf8")
+  .replace(/^import\s+[\s\S]*?from\s+['"][^'"]+['"];?/gm, "")
+  .trim();
 
 const bundleContent = `/**
  * ParseFree - Cloudflare Worker / Pages 单文件独立运行版本
@@ -41,43 +44,17 @@ const bundleContent = `/**
  * 或作为 Pages _worker.js 自动运行
  *
  * 核心功能：
- * 1. 每日00点后自动递增更新地址，一旦获取成功自动停止探测并锁定
- * 2. 自动识别并清理 "tg频道:@freenodedaily" 等宣传信息，更换为 "HOS Daily官方维护"
- * 3. 自动为普通节点名称增加前缀 "HOS自动化线路 "，支持环境变量与 URL 参数深度自定义
- * 4. 支持手动编辑地址与自动日期模式切换，支持 Clash 与 V2Ray 两种源格式
+ * 1. 每日00点后自动递增更新主免费源地址，成功后锁定并自动清理边缘缓存
+ * 2. 新增独立定时订阅频道 (Mihomo / Clash Meta & 小火箭)，默认每日 21:30 拉取 1 次
+ * 3. 支持动态日期模板占位符、7 天自动回退、UA 自适应降级及原样 YAML 透传
+ * 4. 独立订阅默认保留原始节点名称（可选自定义首节点/前缀），并统一复用 Bark 配置
  * 5. 支持账号密码访问保护（AUTH_PASSWORD / AUTH_USERNAME 环境变量）
- * 6. 支持浏览器 Web 可视化面板、通用明文订阅 (/sub)、Base64 订阅 (?b64=1)
- * 7. 支持 Bark 通知推送服务（成功更新、未发布告警、设备拉取节流通知）
+ * 6. 支持浏览器双 Tab 可视化面板、独立节点明细预览与筛选、/extra/clash 与 /extra/sub 订阅
  */
 
-// ==================== 1. 通用工具模块 ====================
-${cleanedUtils}
+${sections.join("\n\n")}
 
-// ==================== 2. 协议格式化模块 ====================
-${cleanedFormatter}
-
-// ==================== 3. 节点解析模块 ====================
-${cleanedParser}
-
-// ==================== 4. 动态抓取与容错模块 ====================
-${cleanedScraper}
-
-// ==================== 5. Bark 推送服务模块 ====================
-${cleanedBark}
-
-// ==================== 6. 订阅源与状态管理模块 ====================
-${cleanedManager}
-
-// ==================== 7. 节点名称清洗与重命名模块 ====================
-${cleanedRenamer}
-
-// ==================== 8. 账号密码鉴权模块 ====================
-${cleanedAuth}
-
-// ==================== 9. UI 渲染模块 ====================
-${cleanedUi}
-
-// ==================== 10. Worker 主入口 ====================
+// ==================== 13. Worker 主入口 ====================
 ${cleanedIndex}
 `;
 

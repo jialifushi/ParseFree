@@ -145,6 +145,22 @@ export async function sendAlertPush({ hour, todayStr, fallbackDate, retryMinutes
   }).catch(() => {});
 }
 
+function detectClientName(clientUa = "") {
+  const ua = String(clientUa || "").toLowerCase();
+  if (ua.includes("shadowrocket")) return "Shadowrocket (小火箭)";
+  if (ua.includes("mihomo")) return "Mihomo (Clash Meta)";
+  if (ua.includes("clash")) return "Clash";
+  if (ua.includes("v2ray")) return "v2rayN";
+  if (ua.includes("sing-box")) return "sing-box";
+  if (ua.includes("quantumult")) return "Quantumult X";
+  if (ua.includes("surge")) return "Surge";
+  if (ua.includes("nekobox")) return "NekoBox";
+  if (ua.includes("surfboard")) return "Surfboard";
+  if (ua.includes("curl") || ua.includes("wget")) return "命令行 (cURL/Wget)";
+  if (ua.includes("mozilla") || ua.includes("chrome") || ua.includes("safari")) return "浏览器直接拉取";
+  return "未知设备/客户端";
+}
+
 /**
  * 发送设备端拉取订阅通知 (访问审计分组，带跨实例5分钟防刷节流)
  */
@@ -160,24 +176,75 @@ export async function sendClientFetchPush({
     return { success: false, throttled: true };
   }
 
-  let clientName = "未知设备/客户端";
-  const ua = clientUa.toLowerCase();
-  if (ua.includes("shadowrocket")) clientName = "Shadowrocket (小火箭)";
-  else if (ua.includes("clash")) clientName = "Clash";
-  else if (ua.includes("v2ray")) clientName = "v2rayN";
-  else if (ua.includes("sing-box")) clientName = "sing-box";
-  else if (ua.includes("quantumult")) clientName = "Quantumult X";
-  else if (ua.includes("surge")) clientName = "Surge";
-  else if (ua.includes("nekobox")) clientName = "NekoBox";
-  else if (ua.includes("surfboard")) clientName = "Surfboard";
-  else if (ua.includes("curl") || ua.includes("wget")) clientName = "命令行 (cURL/Wget)";
-  else if (ua.includes("mozilla") || ua.includes("chrome") || ua.includes("safari")) clientName = "浏览器直接拉取";
-
+  const clientName = detectClientName(clientUa);
   return sendBarkNotification({
     server: cfg.server,
     key: cfg.key,
     title: `${cfg.titlePrefix} [访问审计] ${clientName} 拉取了节点 📥`,
     body: `事件：检测到订阅拉取请求\n客户端：${clientName}\n拉取格式：${format} (${String(sourceType).toUpperCase()})\n来源 IP：${clientIp || "未知"}${region ? ` (${region})` : ""}\n下发节点：${nodeCount} 个 (源日期 ${sourceDate || "未知"})\n拉取时间：${formatBjTime()} (北京时间)`,
     group: "ParseFree-拉取记录"
+  }).catch(() => {});
+}
+
+/**
+ * 发送独立订阅每日更新成功通知（复用现有 Bark 配置）
+ */
+export async function sendExtraSuccessPush({
+  subName = "独立定时订阅", todayStr = "", nodeCount = 0, formatLabel = "YAML",
+  userinfoText = "", triggerSource = "每日定时(21:30)", env, savedConfig
+}) {
+  const cfg = getBarkConfig(env, savedConfig);
+  if (!cfg.enabled || !cfg.notifySuccess) return { success: false, skipped: true };
+  const quotaLine = userinfoText ? `\n流量状态：${userinfoText}` : "";
+  return sendBarkNotification({
+    server: cfg.server,
+    key: cfg.key,
+    title: `${cfg.titlePrefix} [独立订阅] ${subName} 今日已更新 🚀`,
+    body: `订阅名称：${subName}\n数据日期：${todayStr || "固定源"}\n解析节点：${nodeCount} 个 (${formatLabel})${quotaLine}\n触发方式：${triggerSource}\n检查时间：${formatBjTime()} (北京时间)\n边缘缓存：已自动清理生效`,
+    group: "ParseFree-独立订阅"
+  }).catch(() => {});
+}
+
+/**
+ * 发送独立订阅未更新告警通知（复用现有 Bark 配置）
+ */
+export async function sendExtraAlertPush({
+  subName = "独立定时订阅", todayStr = "", fallbackDate = "",
+  scheduleTime = "21:30", errorMsg = "", env, savedConfig
+}) {
+  const cfg = getBarkConfig(env, savedConfig);
+  if (!cfg.enabled || !cfg.notifyAlert) return { success: false, skipped: true };
+  const reasonLine = errorMsg ? `\n异常信息：${errorMsg}` : "";
+  return sendBarkNotification({
+    server: cfg.server,
+    key: cfg.key,
+    title: `${cfg.titlePrefix} [独立订阅] ${subName} 今日暂未更新 ⚠️`,
+    body: `订阅名称：${subName}\n定时时间：${scheduleTime} (北京时间)\n状态：今日（${todayStr}）新订阅暂未获取到\n回退策略：已回退使用【${fallbackDate || "历史缓存"}】数据${reasonLine}`,
+    group: "ParseFree-独立订阅"
+  }).catch(() => {});
+}
+
+/**
+ * 发送独立订阅设备拉取审计通知（复用现有 Bark 配置，独立分组与5分钟防抖）
+ */
+export async function sendExtraClientFetchPush({
+  subName = "独立定时订阅", clientUa = "", clientIp = "", region = "",
+  format = "Mihomo YAML", nodeCount = 0, sourceDate = "", env, savedConfig
+}) {
+  const cfg = getBarkConfig(env, savedConfig);
+  if (!cfg.enabled || !cfg.notifyDevice) return { success: false, skipped: true };
+
+  const throttleKey = `extra_${clientIp}_${clientUa.slice(0, 30)}`;
+  if (await isClientThrottled(throttleKey, cfg.throttleMinutes)) {
+    return { success: false, throttled: true };
+  }
+
+  const clientName = detectClientName(clientUa);
+  return sendBarkNotification({
+    server: cfg.server,
+    key: cfg.key,
+    title: `${cfg.titlePrefix} [独立订阅-访问审计] ${clientName} 拉取了 ${subName} 📥`,
+    body: `订阅名称：${subName}\n客户端：${clientName}\n拉取格式：${format}\n来源 IP：${clientIp || "未知"}${region ? ` (${region})` : ""}\n下发节点：${nodeCount} 个 (源日期 ${sourceDate || "固定源"})\n拉取时间：${formatBjTime()} (北京时间)`,
+    group: "ParseFree-独立订阅拉取"
   }).catch(() => {});
 }

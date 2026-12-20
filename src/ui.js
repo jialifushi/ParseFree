@@ -4,22 +4,16 @@
  * 支持自动日期模式 / 手动编辑地址模式切换，支持 V2Ray / Clash 源切换与节点重命名规则自定义
  */
 
+import { renderExtraTabHtml, renderExtraTabScript } from "./ui-extra.js";
+
 export function renderDashboardHtml({
-  subUrl,
-  b64SubUrl,
-  nodes,
-  targetUrl,
-  sourceDate,
-  isToday,
-  mode,
-  type,
-  authInfo = {},
-  renameOptions = {},
-  retryMinutes = 10,
-  statusMsg = "",
-  timing = {},
-  barkConfig = {}
+  subUrl, b64SubUrl, nodes, targetUrl, sourceDate, isToday, mode, type,
+  authInfo = {}, renameOptions = {}, retryMinutes = 10, statusMsg = "",
+  timing = {}, barkConfig = {}, extraView = {}, activeTab = "main"
 }) {
+  const isExtraActive = activeTab === "extra";
+  const extraCount = Array.isArray(extraView.nodes) ? extraView.nodes.length : 0;
+  const extraBadge = extraView.configured ? `${extraCount}` : "待配置";
   const nodeCount = nodes.length;
   const escapedNodes = JSON.stringify(nodes);
   const isProtected = Boolean(authInfo.active);
@@ -50,11 +44,7 @@ export function renderDashboardHtml({
       --el-border-color: #dcdfe6; --el-border-light: #e4e7ed; --card-bg: #ffffff;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
-      background-color: var(--el-bg-color); color: var(--el-text-primary);
-      line-height: 1.6; padding: 24px 16px;
-    }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; background: var(--el-bg-color); color: var(--el-text-primary); line-height: 1.6; padding: 24px 16px; }
     .container { max-width: 960px; margin: 0 auto; }
     .card { background: var(--card-bg); border: 1px solid var(--el-border-light); border-radius: 6px; padding: 20px 24px; margin-bottom: 20px; }
     .card-title { font-size: 16px; font-weight: 600; margin-bottom: 16px; border-left: 4px solid var(--el-color-primary); padding-left: 10px; }
@@ -65,18 +55,23 @@ export function renderDashboardHtml({
     .input-group { display: flex; gap: 8px; margin-bottom: 12px; }
     .input-control { flex: 1; padding: 8px 12px; border: 1px solid var(--el-border-color); border-radius: 4px; font-size: 13px; background: #fafafa; color: var(--el-text-primary); }
     .btn { padding: 8px 16px; border-radius: 4px; font-size: 13px; cursor: pointer; font-weight: 500; border: 1px solid transparent; transition: all 0.2s; }
-    .btn-primary { background: var(--el-color-primary); color: #fff; }
-    .btn-primary:hover { background: #66b1ff; }
-    .btn-default { background: #fff; border-color: var(--el-border-color); color: var(--el-text-regular); }
-    .btn-default:hover { border-color: var(--el-color-primary); color: var(--el-color-primary); }
+    .btn-primary { background: var(--el-color-primary); color: #fff; } .btn-primary:hover { background: #66b1ff; }
+    .btn-default { background: #fff; border-color: var(--el-border-color); color: var(--el-text-regular); } .btn-default:hover { border-color: var(--el-color-primary); color: var(--el-color-primary); }
     .node-list { max-height: 360px; overflow-y: auto; border: 1px solid var(--el-border-light); border-radius: 4px; }
-    .node-item { padding: 9px 12px; font-size: 12px; font-family: monospace; border-bottom: 1px solid var(--el-border-light); word-break: break-all; background: #fff; }
-    .node-item:nth-child(even) { background: #fafafa; }
+    .node-item { padding: 9px 12px; font-size: 12px; font-family: monospace; border-bottom: 1px solid var(--el-border-light); word-break: break-all; background: #fff; } .node-item:nth-child(even) { background: #fafafa; }
     .tag { display: inline-block; padding: 2px 6px; font-size: 11px; border-radius: 3px; font-weight: 600; margin-right: 8px; }
     .tag-vmess { background: #ecf5ff; color: #409eff; border: 1px solid #d9ecff; }
     .tag-ss { background: #f0f9eb; color: #67c23a; border: 1px solid #e1f3d8; }
     .tag-anytls { background: #fdf6ec; color: #e6a23c; border: 1px solid #faecd8; }
+    .tag-vless { background: #ecf5ff; color: #337ecc; border: 1px solid #c6e2ff; }
+    .tag-hy2 { background: #fef0f0; color: #f56c6c; border: 1px solid #fde2e2; }
+    .tag-trojan { background: #fdf6ec; color: #b88230; border: 1px solid #f3d19e; }
+    .tag-tuic { background: #f4f4f5; color: #606266; border: 1px solid #d3d4d6; }
     .tag-other { background: #f4f4f5; color: #909399; border: 1px solid #e9e9eb; }
+    .tab-bar { display: flex; gap: 8px; margin-bottom: 16px; border-bottom: 1px solid var(--el-border-color); }
+    .tab-btn { padding: 10px 18px; font-size: 14px; font-weight: 500; background: transparent; border: none; border-bottom: 2px solid transparent; color: var(--el-text-regular); cursor: pointer; margin-bottom: -1px; }
+    .tab-btn.active { color: var(--el-color-primary); border-bottom-color: var(--el-color-primary); font-weight: 600; }
+    .tab-badge { display: inline-block; margin-left: 6px; padding: 1px 6px; font-size: 11px; border-radius: 10px; background: #ecf5ff; color: var(--el-color-primary); border: 1px solid #d9ecff; }
     .radio-label { margin-right: 18px; font-size: 13px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
     .toast { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,0.8); color: #fff; padding: 8px 18px; border-radius: 4px; font-size: 13px; display: none; z-index: 9999; }
   </style>
@@ -84,10 +79,15 @@ export function renderDashboardHtml({
 <body>
   <div class="toast" id="toast">复制成功</div>
   <div class="container">
-    <div class="card" style="margin-bottom: 16px;">
-      <h1 style="font-size: 18px; font-weight: 600; margin-bottom: 6px;">ParseFree 免费节点自动同步与转换服务</h1>
-      <p style="font-size: 13px; color: var(--el-text-regular);">每日00点后自动更新地址，一旦获取成功自动停止探测并锁定。首节点附带日期标识，失败期间自动回退最新有效数据。</p>
+    <div class="card" style="margin-bottom: 14px;">
+      <h1 style="font-size: 18px; font-weight: 600; margin-bottom: 6px;">ParseFree 节点自动同步与转换服务</h1>
+      <p style="font-size: 13px; color: var(--el-text-regular);">支持每日免费源自动更新与独立定时订阅频道 (Mihomo / Clash Meta & 小火箭)，统一复用 Bark 通知配置。</p>
     </div>
+    <div class="tab-bar">
+      <button id="tabBtnMain" class="tab-btn${isExtraActive ? "" : " active"}" onclick="switchTab('main')">每日免费源 (主订阅)</button>
+      <button id="tabBtnExtra" class="tab-btn${isExtraActive ? " active" : ""}" onclick="switchTab('extra')">独立定时订阅 (Mihomo / 小火箭)<span class="tab-badge">${extraBadge}</span></button>
+    </div>
+    <div id="tabPanelMain" style="${isExtraActive ? "display:none;" : ""}">
 
     <!-- 1. 运行状态卡片 -->
     <div class="card">
@@ -195,14 +195,13 @@ export function renderDashboardHtml({
       <div class="node-list">
         ${nodes.map(n => {
           const proto = (n.split("://")[0] || "node").toLowerCase();
-          let cls = "tag-other";
-          if (proto === "vmess") cls = "tag-vmess";
-          else if (proto === "ss") cls = "tag-ss";
-          else if (proto === "anytls") cls = "tag-anytls";
+          const cls = proto === "vmess" ? "tag-vmess" : (proto === "ss" ? "tag-ss" : (proto === "anytls" ? "tag-anytls" : "tag-other"));
           return `<div class="node-item"><span class="tag ${cls}">${proto.toUpperCase()}</span>${n}</div>`;
         }).join("")}
       </div>
     </div>
+    </div>
+    <div id="tabPanelExtra" style="${isExtraActive ? "" : "display:none;"}">${renderExtraTabHtml(extraView)}</div>
   </div>
 
   <script>
@@ -212,9 +211,7 @@ export function renderDashboardHtml({
       const el = document.getElementById("countdownBox");
       if (!el) return;
       if (leftSec <= 0) { el.innerText = "00分00秒 (已到期可探测)"; return; }
-      const h = Math.floor(leftSec / 3600);
-      const m = Math.floor((leftSec % 3600) / 60);
-      const s = leftSec % 60;
+      const h = Math.floor(leftSec / 3600), m = Math.floor((leftSec % 3600) / 60), s = leftSec % 60;
       el.innerText = (h > 0 ? h + "小时" : "") + String(m).padStart(2, "0") + "分" + String(s).padStart(2, "0") + "秒"; leftSec--;
     }
     updateCountdown(); setInterval(updateCountdown, 1000);
@@ -292,6 +289,7 @@ export function renderDashboardHtml({
       if (p) u.searchParams.set("prefix", p); else u.searchParams.delete("prefix");
       window.location.href = u.toString();
     };
+    ${renderExtraTabScript()}
   </script>
 </body>
 </html>`;

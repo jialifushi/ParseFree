@@ -7,17 +7,19 @@ import { parseSubscription } from "./parser.js";
 import { toBase64 } from "./utils.js";
 import { renderDashboardHtml } from "./ui.js";
 import { verifyAuth, buildAuthRequiredResponse } from "./auth.js";
-import { resolveSubscriptionData, handleScheduledTask, getSavedConfig, saveConfig, getCacheVersion } from "./manager.js";
+import { resolveSubscriptionData, handleScheduledTask, getSavedConfig, getCacheVersion } from "./manager.js";
+import { handleExtraScheduledTask } from "./extra-sub.js";
 import { processAndRenameNodes, DEFAULT_FIRST_NODE_NAME, DEFAULT_NODE_PREFIX } from "./renamer.js";
-import { sendBarkNotification, sendClientFetchPush } from "./bark.js";
+import { sendClientFetchPush } from "./bark.js";
+import { handleApiRequest, handleExtraSubRequest, buildExtraDashboardView } from "./api.js";
 
 const CLIENT_UA_PATTERNS = [
-  "clash", "v2ray", "shadowrocket", "quantumult",
+  "clash", "mihomo", "v2ray", "shadowrocket", "quantumult",
   "surge", "sing-box", "nekobox", "surfboard", "curl", "wget"
 ];
 
 // 版本标识：代码更新后自动使 Cloudflare 旧版本边缘缓存完全失效
-const WORKER_VERSION = "3.2.0";
+const WORKER_VERSION = "3.3.0";
 
 function isProxyClient(userAgent = "") {
   const ua = userAgent.toLowerCase();
@@ -50,61 +52,16 @@ export default {
       return buildAuthRequiredResponse();
     }
 
-    // 1.1 定时任务主动触发端点 (支持外部 Cron / GitHub Actions / 平台触发)
-    if (isCronRoute) {
-      const secret = env.CRON_SECRET || "";
-      if (secret && searchParams.get("secret") !== secret && searchParams.get("token") !== secret) {
-        return new Response(JSON.stringify({ success: false, error: "CRON_SECRET 校验未通过" }), {
-          status: 401, headers: { "Content-Type": "application/json; charset=utf-8" }
-        });
-      }
-      try {
-        const cronRes = await handleScheduledTask(env, ctx);
-        return new Response(JSON.stringify(cronRes), {
-          status: 200, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" }
-        });
-      } catch (err) {
-        return new Response(JSON.stringify({ success: false, error: err.message }), {
-          status: 500, headers: { "Content-Type": "application/json; charset=utf-8" }
-        });
-      }
-    }
+    // 1.1 API 与独立订阅路由委托
+    const apiRes = await handleApiRequest({ request, pathname, searchParams, env, ctx });
+    if (apiRes) return apiRes;
+    const extraRes = await handleExtraSubRequest({ request, url, pathname, searchParams, env, ctx, workerVersion: WORKER_VERSION });
+    if (extraRes) return extraRes;
 
-    // 1.1 Bark 配置测试与保存 API 路由
-    if (pathname === "/api/test-bark" || pathname === "/api/save-bark") {
-      try {
-        if (pathname === "/api/test-bark") {
-          let bodyJson = {};
-          if (request.method === "POST") bodyJson = await request.json().catch(() => ({}));
-          const saved = await getSavedConfig(env);
-          const srv = bodyJson.server || searchParams.get("server") || saved.barkServer || env.BARK_SERVER || "https://api.day.app";
-          const k = (bodyJson.key || searchParams.get("key") || saved.barkKey || env.BARK_KEY || "").trim();
-          if (!k) {
-            return new Response(JSON.stringify({
-              success: false,
-              error: "未检测到 Bark 设备 Key。排查建议：1. 直接在页面【设备Key】输入框粘贴后测试；2. 若在 Cloudflare 环境变量中添加了 BARK_KEY，需在 Deployments 重新部署(Redeploy)才能生效。"
-            }), { status: 400, headers: { "Content-Type": "application/json; charset=utf-8" } });
-          }
-          const res = await sendBarkNotification({
-            server: srv, key: k,
-            title: "【ParseFree】Bark 推送服务配置测试",
-            body: `🎉 恭喜！Bark 推送服务已成功连接，当前配置生效正常。\n测试时间：${new Date().toLocaleTimeString('zh-CN', { timeZone: 'Asia/Shanghai' })}`,
-            group: "ParseFree"
-          });
-          return new Response(JSON.stringify(res), { status: res.success ? 200 : 400, headers: { "Content-Type": "application/json; charset=utf-8" } });
-        }
-
-        if (pathname === "/api/save-bark" && request.method === "POST") {
-          const bodyJson = await request.json().catch(() => ({}));
-          const res = await saveConfig(env, bodyJson);
-          return new Response(JSON.stringify(res), { status: res.success ? 200 : 500, headers: { "Content-Type": "application/json; charset=utf-8" } });
-        }
-      } catch (apiErr) {
-        return new Response(JSON.stringify({ success: false, error: "接口服务异常: " + apiErr.message }), {
-          status: 500, headers: { "Content-Type": "application/json; charset=utf-8" }
-        });
-      }
-    }
+    const clientUa = request.headers.get("user-agent") || "";
+    const clientIp = request.headers.get("cf-connecting-ip") || request.headers.get("x-real-ip") || "";
+    const region = request.cf && request.cf.country ? `${request.cf.country}${request.cf.city ? "-" + request.cf.city : ""}` : "";
+    const cache = typeof caches !== "undefined" ? caches.default : null;
 
     // 2. 提取请求参数
     const requestedSource = searchParams.get("source") || searchParams.get("url") || "";
@@ -119,14 +76,9 @@ export default {
     const firstName = searchParams.get("first_name") || searchParams.get("ad_name") || env.FIRST_NODE_NAME || DEFAULT_FIRST_NODE_NAME;
     const prefix = searchParams.get("prefix") !== null ? searchParams.get("prefix") : (env.NODE_PREFIX !== undefined ? env.NODE_PREFIX : DEFAULT_NODE_PREFIX);
 
-    const clientUa = request.headers.get("user-agent") || "";
+    // 3. 边缘缓存处理 (注入版本号与数据版本，定时任务更新或改版时旧缓存立即失效)
     const isSubRoute = pathname === "/sub" || pathname === "/txt" || pathname.startsWith("/sub/");
     const isClientRequest = isSubRoute || isB64 || format !== "" || isProxyClient(clientUa);
-    const clientIp = request.headers.get("cf-connecting-ip") || request.headers.get("x-real-ip") || "";
-    const region = request.cf && request.cf.country ? `${request.cf.country}${request.cf.city ? "-" + request.cf.city : ""}` : "";
-
-    // 3. 边缘缓存处理 (注入版本号与数据版本，定时任务更新或改版时旧缓存立即失效)
-    const cache = typeof caches !== "undefined" ? caches.default : null;
     const cacheKeyUrl = new URL(url.toString());
     cacheKeyUrl.searchParams.set("_worker_v", WORKER_VERSION);
     cacheKeyUrl.searchParams.set("_dv", String(getCacheVersion()));
@@ -225,27 +177,21 @@ export default {
       const subUrl = `${baseUrl}/sub${queryStr}`;
       const b64SubUrl = `${baseUrl}/sub${b64QueryStr}`;
       const savedConfig = await getSavedConfig(env);
+      const extraView = await buildExtraDashboardView({ baseUrl, authToken: auth.token, searchParams, env, ctx });
 
       const html = renderDashboardHtml({
-        subUrl,
-        b64SubUrl,
-        nodes,
-        targetUrl: data.targetUrl,
-        sourceDate: data.sourceDate,
-        isToday: data.isToday,
-        mode: data.mode,
-        type: data.type,
-        authInfo: auth,
-        renameOptions: { firstName, prefix },
-        retryMinutes: data.retryMinutes,
-        statusMsg: data.statusMsg,
+        subUrl, b64SubUrl, nodes, targetUrl: data.targetUrl, sourceDate: data.sourceDate,
+        isToday: data.isToday, mode: data.mode, type: data.type, authInfo: auth,
+        renameOptions: { firstName, prefix }, retryMinutes: data.retryMinutes, statusMsg: data.statusMsg,
         timing: {
           lastRequestTimeStr: data.lastRequestTimeStr,
           nextRequestTimeStr: data.nextRequestTimeStr,
           countdownSeconds: data.countdownSeconds,
           isToday: data.isToday
         },
-        barkConfig: savedConfig
+        barkConfig: savedConfig,
+        extraView,
+        activeTab: searchParams.get("tab") === "extra" ? "extra" : "main"
       });
 
       const response = new Response(html, {
@@ -272,6 +218,9 @@ export default {
 
   // 定时任务 (Cron Trigger) 触发处理
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(handleScheduledTask(env, ctx));
+    ctx.waitUntil(Promise.allSettled([
+      handleScheduledTask(env, ctx),
+      handleExtraScheduledTask(env, ctx)
+    ]));
   }
 };

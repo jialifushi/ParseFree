@@ -5,6 +5,10 @@
 
 import { toBase64 } from "./utils.js";
 
+function buildQuery(pairs) {
+  return pairs.filter(([, v]) => v !== undefined && v !== null && v !== "").map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`).join("&");
+}
+
 /**
  * 将单个 Proxy 节点对象转换为标准通用节点链接
  */
@@ -26,7 +30,7 @@ export function proxyToUri(p) {
       scy: p.cipher || "auto",
       net: p.network || "tcp",
       type: "none",
-      host: p["ws-opts"]?.headers?.Host || p["ws-headers"]?.Host || p.servername || "",
+      host: p["ws-opts"]?.headers?.Host || p["ws-opts"]?.headers?.host || p["ws-headers"]?.Host || p.servername || "",
       path: p["ws-opts"]?.path || p["ws-path"] || "",
       tls: p.tls ? "tls" : "",
       sni: p.servername || p["ws-opts"]?.headers?.Host || "",
@@ -42,43 +46,63 @@ export function proxyToUri(p) {
     return `ss://${userinfo}@${p.server}:${p.port}#${encodedName}`;
   }
 
-  // 3. AnyTLS 协议
+  // 3. AnyTLS 协议 (Clash Meta 默认开启 TLS)
   if (type === "anytls") {
-    const sec = p.tls ? "tls" : "none";
-    const sni = p.servername || p.sni || "";
-    const alpn = encodeURIComponent(Array.isArray(p.alpn) ? p.alpn[0] : (p.alpn || "http/1.1"));
-    const insecure = p["skip-cert-verify"] ? "1" : "0";
-    const fp = p["client-fingerprint"] || "chrome";
-    return `anytls://${p.password || p.uuid}@${p.server}:${p.port}?security=${sec}&sni=${encodeURIComponent(sni)}&alpn=${alpn}&insecure=${insecure}&fp=${fp}#${encodedName}`;
+    const sec = p.tls !== false ? "tls" : "none";
+    const alpn = Array.isArray(p.alpn) ? p.alpn[0] : (p.alpn || "http/1.1");
+    const q = buildQuery([
+      ["security", sec], ["sni", p.servername || p.sni || ""], ["alpn", alpn],
+      ["insecure", p["skip-cert-verify"] ? "1" : "0"], ["fp", p["client-fingerprint"] || "chrome"]
+    ]);
+    return `anytls://${p.password || p.uuid}@${p.server}:${p.port}?${q}#${encodedName}`;
   }
 
   // 4. Trojan 协议
   if (type === "trojan") {
-    const sni = p.sni || p.servername || p.server;
-    return `trojan://${encodeURIComponent(p.password)}@${p.server}:${p.port}?security=tls&sni=${encodeURIComponent(sni)}#${encodedName}`;
+    const q = buildQuery([
+      ["security", "tls"], ["sni", p.sni || p.servername || p.server], ["type", p.network || ""],
+      ["path", p["ws-opts"]?.path || ""], ["host", p["ws-opts"]?.headers?.Host || p["ws-opts"]?.headers?.host || ""],
+      ["serviceName", p["grpc-opts"]?.["grpc-service-name"] || ""],
+      ["allowInsecure", p["skip-cert-verify"] ? "1" : "0"], ["fp", p["client-fingerprint"] || ""]
+    ]);
+    return `trojan://${encodeURIComponent(p.password)}@${p.server}:${p.port}?${q}#${encodedName}`;
   }
 
-  // 5. VLESS 协议
+  // 5. VLESS 协议 (兼容 Clash Meta reality-opts / flow / fp / grpc-opts)
   if (type === "vless") {
-    const sec = p.tls ? (p.realityOpts ? "reality" : "tls") : "none";
-    const net = p.network || "tcp";
-    const sni = p.servername || p.sni || "";
-    const path = p["ws-opts"]?.path || "";
-    return `vless://${p.uuid}@${p.server}:${p.port}?encryption=none&security=${sec}&type=${net}&sni=${encodeURIComponent(sni)}&path=${encodeURIComponent(path)}#${encodedName}`;
+    const realityOpts = p["reality-opts"] || p.realityOpts || null;
+    const sec = p.tls ? (realityOpts ? "reality" : "tls") : "none";
+    const q = buildQuery([
+      ["encryption", "none"], ["security", sec], ["type", p.network || "tcp"],
+      ["sni", p.servername || p.sni || ""], ["flow", p.flow || ""], ["fp", p["client-fingerprint"] || ""],
+      ["pbk", realityOpts?.["public-key"] || ""], ["sid", realityOpts?.["short-id"] || ""],
+      ["host", p["ws-opts"]?.headers?.Host || p["ws-opts"]?.headers?.host || ""],
+      ["path", p["ws-opts"]?.path || ""], ["serviceName", p["grpc-opts"]?.["grpc-service-name"] || ""],
+      ["allowInsecure", p["skip-cert-verify"] ? "1" : ""]
+    ]);
+    return `vless://${p.uuid}@${p.server}:${p.port}?${q}#${encodedName}`;
   }
 
-  // 6. Hysteria 2 协议
+  // 6. Hysteria 2 协议 (兼容 obfs / ports / pinSHA256)
   if (type === "hysteria2" || type === "hy2") {
-    const sni = p.sni || p.servername || "";
-    const insecure = p["skip-cert-verify"] ? "1" : "0";
-    return `hysteria2://${encodeURIComponent(p.password)}@${p.server}:${p.port}?sni=${encodeURIComponent(sni)}&insecure=${insecure}#${encodedName}`;
+    const q = buildQuery([
+      ["sni", p.sni || p.servername || ""], ["insecure", p["skip-cert-verify"] ? "1" : "0"],
+      ["obfs", p.obfs || ""], ["obfs-password", p["obfs-password"] || ""],
+      ["mport", p.ports || ""], ["pinSHA256", p.fingerprint || ""]
+    ]);
+    return `hysteria2://${encodeURIComponent(p.password)}@${p.server}:${p.port}?${q}#${encodedName}`;
   }
 
   // 7. TUIC 协议
   if (type === "tuic") {
-    const sni = p.sni || p.servername || "";
-    const alpn = encodeURIComponent(Array.isArray(p.alpn) ? p.alpn.join(",") : (p.alpn || ""));
-    return `tuic://${p.uuid}:${encodeURIComponent(p.password)}@${p.server}:${p.port}?sni=${encodeURIComponent(sni)}&alpn=${alpn}#${encodedName}`;
+    const q = buildQuery([
+      ["sni", p.sni || p.servername || ""],
+      ["alpn", Array.isArray(p.alpn) ? p.alpn.join(",") : (p.alpn || "")],
+      ["congestion_control", p["congestion-controller"] || ""],
+      ["udp_relay_mode", p["udp-relay-mode"] || ""],
+      ["allow_insecure", p["skip-cert-verify"] ? "1" : ""]
+    ]);
+    return `tuic://${p.uuid}:${encodeURIComponent(p.password)}@${p.server}:${p.port}?${q}#${encodedName}`;
   }
 
   return null;
