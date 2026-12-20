@@ -215,7 +215,7 @@ npm run deploy
 | :--- | :--- | :--- |
 | **Web 控制台** | `https://your-domain/?token=xxx` | 双 Tab 可视化面板（`?tab=extra` 直达独立订阅） |
 | **通用明文订阅** | `https://your-domain/sub?token=xxx` | 主免费源明文订阅（默认 `Datiya + V2Clash` 双源聚合去重，首节点带日标识） |
-| **切换免费源渠道** | `https://your-domain/sub?provider=v2clash&token=xxx` | 指定主免费源渠道：`all`（默认双源聚合）/ `datiya` / `v2clash`（也可用 `FREE_SOURCE_PROVIDER` 环境变量） |
+| **切换/勾选免费源渠道** | `https://your-domain/sub?provider=v2clash&token=xxx` | 控制台支持勾选清单（全不勾选 `provider=none` 即取消拉取，至少选 1 个生效）；也可设 `FREE_SOURCE_PROVIDER=all|none|datiya,v2clash` |
 | **Base64 订阅** | `https://your-domain/sub?b64=1&token=xxx` | 主免费源 Base64 订阅 |
 | **独立订阅 Mihomo YAML** | `https://your-domain/extra/clash?token=xxx` | 原样透传 Clash Meta YAML（含 `Subscription-Userinfo`） |
 | **独立订阅 小火箭 Base64** | `https://your-domain/extra/sub?b64=1&token=xxx` | 解析后的 Base64 节点列表（默认保留原名） |

@@ -6,12 +6,12 @@
 
 import { renderExtraTabButtons, renderExtraTabHtml } from "./ui-extra.js";
 import { renderExtraTabScript } from "./ui-extra-script.js";
-import { renderMainProviderSummaryHtml } from "./free-sources.js";
+import { renderMainProviderSummaryHtml, renderFreeProviderChecklistHtml } from "./free-sources.js";
 
 export function renderDashboardHtml({
   subUrl, b64SubUrl, nodes, targetUrl, sourceDate, isToday, mode, type,
   authInfo = {}, renameOptions = {}, retryMinutes = 10, statusMsg = "",
-  timing = {}, barkConfig = {}, provider = "all", providerSources = [],
+  timing = {}, barkConfig = {}, provider = "all", selectedProviders = ["datiya", "v2clash"], isDisabled = false, providerSources = [],
   extraViews = [], extraView = null, activeTab = "main"
 }) {
   const views = Array.isArray(extraViews) && extraViews.length > 0 ? extraViews : (extraView ? [extraView] : [{ id: "sub-1", name: "HOS WARP", configured: false, nodes: [] }]);
@@ -98,12 +98,12 @@ export function renderDashboardHtml({
       <div class="card-title">当前同步状态</div>
       <div class="meta-grid">
         <div class="meta-item"><div class="meta-label">已解析可用节点</div><div class="meta-value" style="color: var(--el-color-success);">${nodeCount} 个</div></div>
-        <div class="meta-item"><div class="meta-label">数据来源日期</div><div class="meta-value">${sourceDate} (${isAutoMode ? (isToday ? "今日已锁定" : "自动回退中") : "手动"})</div></div>
-        <div class="meta-item"><div class="meta-label">探测与回退状态</div><div class="meta-value" style="font-size: 13px; color: ${isToday ? 'var(--el-color-success)' : 'var(--el-color-warning)'};">${statusMsg || (isToday ? "已成功锁定今日数据" : "自动回退使用最新有效数据")}</div></div>
+        <div class="meta-item"><div class="meta-label">数据来源日期</div><div class="meta-value">${isDisabled ? "已取消拉取" : `${sourceDate} (${isAutoMode ? (isToday ? "今日已锁定" : "自动回退中") : "手动"})`}</div></div>
+        <div class="meta-item"><div class="meta-label">探测与回退状态</div><div class="meta-value" style="font-size: 13px; color: ${isDisabled ? 'var(--el-color-danger)' : (isToday ? 'var(--el-color-success)' : 'var(--el-color-warning)')};">${statusMsg || (isToday ? "已成功锁定今日数据" : "自动回退使用最新有效数据")}</div></div>
         <div class="meta-item"><div class="meta-label">安全鉴权状态</div><div class="meta-value" style="color: ${isProtected ? 'var(--el-color-success)' : 'var(--el-color-info)'};">${isProtected ? "已开启密码保护" : "公开访问"}</div></div>
         <div class="meta-item"><div class="meta-label">本次请求 (北京时间)</div><div class="meta-value" style="font-size: 13px;">${lastReqTime}</div></div>
-        <div class="meta-item"><div class="meta-label">下一次请求 (北京时间)</div><div class="meta-value" style="font-size: 13px; color: var(--el-color-primary);">${nextReqTime} ${isToday ? "(明日0点)" : "(重试探测)"}</div></div>
-        <div class="meta-item"><div class="meta-label">距离下一次请求倒计时</div><div class="meta-value" id="countdownBox" style="font-size: 14px; font-weight: 700; color: var(--el-color-primary); font-family: monospace;">计算中...</div></div>
+        <div class="meta-item"><div class="meta-label">下一次请求 (北京时间)</div><div class="meta-value" style="font-size: 13px; color: var(--el-color-primary);">${isDisabled ? "已取消拉取" : `${nextReqTime} ${isToday ? "(明日0点)" : "(重试探测)"}`}</div></div>
+        <div class="meta-item"><div class="meta-label">距离下一次请求倒计时</div><div class="meta-value" id="countdownBox" style="font-size: 14px; font-weight: 700; color: var(--el-color-primary); font-family: monospace;">${isDisabled ? "已取消拉取" : "计算中..."}</div></div>
       </div>
       <div class="meta-label">当前生效的上游源地址：</div>
       ${renderMainProviderSummaryHtml(providerSources, targetUrl)}
@@ -112,12 +112,7 @@ export function renderDashboardHtml({
     <!-- 2. 数据源模式设置与手动编辑卡片 -->
     <div class="card">
       <div class="card-title">数据源模式与探测间隔设置</div>
-      <div style="margin-bottom: 12px;">
-        <span style="font-size: 13px; font-weight: 600; margin-right: 12px;">免费源渠道：</span>
-        <label class="radio-label"><input type="radio" name="freeProvider" value="all" ${provider !== "datiya" && provider !== "v2clash" ? "checked" : ""} onchange="switchProvider('all')"> 双源聚合 (Datiya + V2Clash)</label>
-        <label class="radio-label"><input type="radio" name="freeProvider" value="datiya" ${provider === "datiya" ? "checked" : ""} onchange="switchProvider('datiya')"> 仅 Datiya</label>
-        <label class="radio-label"><input type="radio" name="freeProvider" value="v2clash" ${provider === "v2clash" ? "checked" : ""} onchange="switchProvider('v2clash')"> 仅 V2Clash</label>
-      </div>
+      ${renderFreeProviderChecklistHtml(selectedProviders, type, providerSources)}
       <div style="margin-bottom: 14px;">
         <span style="font-size: 13px; font-weight: 600; margin-right: 12px;">运行模式：</span>
         <label class="radio-label"><input type="radio" name="workMode" value="auto" ${isAutoMode ? "checked" : ""} onchange="switchMode('auto')"> 自动日期递增模式 (每日00点后自动更新)</label>
@@ -216,10 +211,10 @@ export function renderDashboardHtml({
 
   <script>
     const allNodes = ${escapedNodes};
-    let leftSec = ${countdownSec};
+    let leftSec = ${isDisabled ? -1 : countdownSec}, isMainDisabled = ${isDisabled ? "true" : "false"};
     function updateCountdown() {
-      const el = document.getElementById("countdownBox");
-      if (!el) return;
+      const el = document.getElementById("countdownBox"); if (!el) return;
+      if (isMainDisabled) { el.innerText = "已取消拉取"; return; }
       if (leftSec <= 0) { el.innerText = "00分00秒 (已到期可探测)"; return; }
       const h = Math.floor(leftSec / 3600), m = Math.floor((leftSec % 3600) / 60), s = leftSec % 60;
       el.innerText = (h > 0 ? h + "小时" : "") + String(m).padStart(2, "0") + "分" + String(s).padStart(2, "0") + "秒"; leftSec--;
@@ -284,7 +279,13 @@ export function renderDashboardHtml({
       if (m === "auto") { const u = new URL(window.location.href); u.searchParams.delete("source"); u.searchParams.delete("mode"); window.location.href = u.toString(); }
     };
     const switchType = (t) => { const u = new URL(window.location.href); u.searchParams.set("type", t); window.location.href = u.toString(); };
-    const switchProvider = (p) => { const u = new URL(window.location.href); u.searchParams.set("provider", p); window.location.href = u.toString(); };
+    const updateFreeProviderTip = () => {
+      const n = document.querySelectorAll('input[name="freeProviderChk"]:checked').length, el = document.getElementById("freeProviderTip"); if (!el) return;
+      el.style.cssText = (n === 0 ? "background:#fef0f0;border:1px solid #fde2e2;color:#f56c6c;" : "background:#f0f9eb;border:1px solid #e1f3d8;color:#67c23a;") + "border-radius:4px;padding:6px 10px;font-size:12px;";
+      el.innerHTML = n === 0 ? "⚠ 当前未勾选任何订阅源（已取消拉取），请至少勾选 1 个订阅源才会生效拉取规则" : ("✓ 当前已勾选 " + n + " 个订阅源，点击【应用勾选源】生效");
+    };
+    const applyFreeProviders = () => { const all = document.querySelectorAll('input[name="freeProviderChk"]'), vals = Array.from(all).filter(c => c.checked).map(c => c.value), u = new URL(window.location.href); u.searchParams.set("provider", vals.length === 0 ? "none" : (vals.length >= all.length ? "all" : vals.join(","))); window.location.href = u.toString(); };
+    const setAllFreeProviders = (chk) => { document.querySelectorAll('input[name="freeProviderChk"]').forEach(c => { c.checked = Boolean(chk); }); applyFreeProviders(); };
     const applyManualUrl = () => { const val = document.getElementById("customInput").value.trim(); if (!val) return alert("请输入有效地址"); const u = new URL(window.location.href); u.searchParams.set("source", val); window.location.href = u.toString(); };
     const applyInterval = () => { const val = document.getElementById("intervalInput").value.trim(); const u = new URL(window.location.href); if (val) u.searchParams.set("retry_interval", val); window.location.href = u.toString(); };
     const applyRenameOptions = () => { const fn = document.getElementById("firstNameInput").value.trim(), p = document.getElementById("prefixInput").value, u = new URL(window.location.href); if (fn) u.searchParams.set("first_name", fn); else u.searchParams.delete("first_name"); if (p) u.searchParams.set("prefix", p); else u.searchParams.delete("prefix"); window.location.href = u.toString(); };

@@ -4,7 +4,7 @@
  */
 
 import { getBeijingDate, formatDate, DEFAULT_BASE_URL, formatBeijingDateTime, computeTimingMeta } from "./utils.js";
-import { getActiveFreeProviders, buildProviderSourceUrl, probeFreeProvider, mergeMainSourceNodes } from "./free-sources.js";
+import { getActiveFreeProviders, parseSelectedFreeProviders, normalizeProviderParam, buildProviderSourceUrl, probeFreeProvider, mergeMainSourceNodes } from "./free-sources.js";
 import { sendSuccessPush, sendAlertPush } from "./bark.js";
 
 export const DEFAULT_RETRY_INTERVAL_MINUTES = 10;
@@ -105,8 +105,9 @@ export async function resolveSubscriptionData({
 }) {
   const savedConfig = await getSavedConfig(env);
   const type = (requestedType || savedConfig.type || "clash").toLowerCase();
-  const rawProvider = String(requestedProvider || savedConfig.provider || "all").toLowerCase();
-  const provider = ["all", "datiya", "v2clash"].includes(rawProvider) ? rawProvider : "all";
+  const rawProvider = requestedProvider !== "" ? requestedProvider : savedConfig.provider;
+  const selectedProviders = parseSelectedFreeProviders(rawProvider);
+  const provider = normalizeProviderParam(selectedProviders);
   const manualUrl = requestedSource || (savedConfig.mode === "manual" ? savedConfig.manualUrl : "");
   const retryMinutes = Math.max(1, Number(requestedInterval) || savedConfig.retryInterval || DEFAULT_RETRY_INTERVAL_MINUTES);
   const retryCooldownMs = retryMinutes * 60 * 1000;
@@ -116,7 +117,17 @@ export async function resolveSubscriptionData({
     const res = await fetch(manualUrl, { headers: { "User-Agent": "ClashforWindows/0.20.39", "Accept": "*/*" } });
     if (!res.ok) throw new Error(`手动源获取失败 [HTTP ${res.status}]: ${manualUrl}`);
     const content = await res.text(), dateMatch = manualUrl.match(/(\d{8})/);
-    return buildReturnData({ content, parsedNodes: null, targetUrl: manualUrl, sourceDate: dateMatch ? dateMatch[1] : "manual", isToday: true, mode: "manual", type, provider: "manual", providerSources: [], retryMinutes }, retryCooldownMs);
+    return buildReturnData({ content, parsedNodes: null, targetUrl: manualUrl, sourceDate: dateMatch ? dateMatch[1] : "manual", isToday: true, isDisabled: false, mode: "manual", type, provider: "manual", selectedProviders, providerSources: [], retryMinutes }, retryCooldownMs);
+  }
+
+  // 1.5 全不勾选订阅源 -> 取消拉取（不发起任何上游请求）
+  if (selectedProviders.length === 0) {
+    return {
+      content: "", parsedNodes: [], targetUrl: "", sourceDate: "", isToday: false, isDisabled: true,
+      mode: "auto", type, provider: "none", selectedProviders: [], providerSources: [], retryMinutes,
+      statusMsg: "已取消拉取（未勾选任何免费订阅源）",
+      lastRequestTime: 0, lastRequestTimeStr: "-", nextRequestTime: 0, nextRequestTimeStr: "已取消拉取", countdownSeconds: 0
+    };
   }
 
   // 2. 自动模式：基于北京时间 (UTC+8) 的日期自动递增，支持 Datiya + V2Clash 双源聚合与 7 天回退
@@ -124,7 +135,7 @@ export async function resolveSubscriptionData({
   if (!forceRefresh && memoryState.isTodayReady && memoryState.date === todayStr && memoryState.type === type && memoryState.provider === provider && memoryState.content) {
     return buildReturnData({
       content: memoryState.content, parsedNodes: memoryState.parsedNodes, targetUrl: memoryState.targetUrl,
-      sourceDate: memoryState.date, isToday: true, mode: "auto", type, provider, providerSources: memoryState.providerSources, retryMinutes,
+      sourceDate: memoryState.date, isToday: true, isDisabled: false, mode: "auto", type, provider, selectedProviders, providerSources: memoryState.providerSources, retryMinutes,
       statusMsg: "今日数据已锁定 (停止探测)"
     }, retryCooldownMs);
   }
@@ -134,7 +145,7 @@ export async function resolveSubscriptionData({
     const waitSeconds = Math.ceil((retryCooldownMs - timeSinceLastFail) / 1000);
     return buildReturnData({
       content: memoryState.content, parsedNodes: memoryState.parsedNodes, targetUrl: memoryState.targetUrl,
-      sourceDate: memoryState.date, isToday: false, mode: "auto", type, provider, providerSources: memoryState.providerSources, retryMinutes, isCoolingDown: true,
+      sourceDate: memoryState.date, isToday: false, isDisabled: false, mode: "auto", type, provider, selectedProviders, providerSources: memoryState.providerSources, retryMinutes, isCoolingDown: true,
       statusMsg: `今日源待发布，冷却重试中 (已回退，${waitSeconds} 秒后允许再次探测)`
     }, retryCooldownMs);
   }
@@ -167,7 +178,7 @@ export async function resolveSubscriptionData({
         }
       }
     }
-    return buildReturnData({ content: okResults[0].content, parsedNodes: mergedNodes, targetUrl: combinedTargetUrl, sourceDate: latestDate, isToday: hasToday, mode: "auto", type, provider, providerSources, retryMinutes, statusMsg }, retryCooldownMs);
+    return buildReturnData({ content: okResults[0].content, parsedNodes: mergedNodes, targetUrl: combinedTargetUrl, sourceDate: latestDate, isToday: hasToday, isDisabled: false, mode: "auto", type, provider, selectedProviders, providerSources, retryMinutes, statusMsg }, retryCooldownMs);
   }
 
   // D. 全部渠道探测均失败 -> 记录失败时间戳并回退内存历史缓存
@@ -175,7 +186,7 @@ export async function resolveSubscriptionData({
   if (memoryState.content && memoryState.type === type) {
     return buildReturnData({
       content: memoryState.content, parsedNodes: memoryState.parsedNodes, targetUrl: memoryState.targetUrl,
-      sourceDate: memoryState.date, isToday: false, mode: "auto", type, provider, providerSources: memoryState.providerSources, retryMinutes,
+      sourceDate: memoryState.date, isToday: false, isDisabled: false, mode: "auto", type, provider, selectedProviders, providerSources: memoryState.providerSources, retryMinutes,
       statusMsg: `今日数据尚未上传，已自动回退使用 ${memoryState.date} 数据`
     }, retryCooldownMs);
   }
@@ -192,6 +203,9 @@ export async function handleScheduledTask(env = {}, ctx = null) {
   const todayStr = formatDate(bjNow);
   const bjHour = bjNow.getHours();
   const savedConfig = await getSavedConfig(env);
+  if (parseSelectedFreeProviders(savedConfig.provider).length === 0) {
+    return { success: true, skipped: true, disabled: true, message: "主订阅已取消拉取（未勾选任何免费源）" };
+  }
 
   let data = null;
   try {

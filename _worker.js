@@ -1142,13 +1142,32 @@ const FREE_SOURCE_PROVIDERS = [
 ];
 
 /**
- * 获取当前模式启用的免费源渠道列表 (all | datiya | v2clash)
+ * 解析勾选的免费源渠道 ID 列表（支持 "all" / "none" / "datiya,v2clash"）
+ */
+function parseSelectedFreeProviders(providerParam = "all") {
+  const raw = String(providerParam ?? "all").trim().toLowerCase();
+  if (raw === "none" || raw === "off" || raw === "disabled" || raw === "0") return [];
+  const allIds = FREE_SOURCE_PROVIDERS.map(p => p.id);
+  if (raw === "" || raw === "all") return allIds;
+  const valid = [...new Set(raw.split(",").map(s => s.trim()).filter(id => allIds.includes(id)))];
+  return valid.length > 0 ? valid : allIds;
+}
+
+/**
+ * 将已勾选渠道 ID 数组规范化为 URL / 环境变量参数
+ */
+function normalizeProviderParam(selectedIds = []) {
+  if (!Array.isArray(selectedIds) || selectedIds.length === 0) return "none";
+  if (selectedIds.length >= FREE_SOURCE_PROVIDERS.length) return "all";
+  return selectedIds.join(",");
+}
+
+/**
+ * 获取当前模式启用的免费源渠道列表 (all | none | datiya,v2clash)
  */
 function getActiveFreeProviders(providerMode = "all") {
-  const mode = String(providerMode || "all").toLowerCase();
-  if (mode === "datiya") return FREE_SOURCE_PROVIDERS.filter(p => p.id === "datiya");
-  if (mode === "v2clash") return FREE_SOURCE_PROVIDERS.filter(p => p.id === "v2clash");
-  return FREE_SOURCE_PROVIDERS;
+  const ids = parseSelectedFreeProviders(providerMode);
+  return FREE_SOURCE_PROVIDERS.filter(p => ids.includes(p.id));
 }
 
 /**
@@ -1222,13 +1241,47 @@ function mergeMainSourceNodes(providerResults = []) {
  */
 function renderMainProviderSummaryHtml(providerSources = [], fallbackTargetUrl = "") {
   if (!Array.isArray(providerSources) || providerSources.length === 0) {
-    return `<div style="font-size: 13px; color: var(--el-text-regular); font-family: monospace; word-break: break-all; margin-top: 4px;">${fallbackTargetUrl}</div>`;
+    return `<div style="font-size: 13px; color: var(--el-text-regular); font-family: monospace; word-break: break-all; margin-top: 4px;">${fallbackTargetUrl || "已取消拉取（未勾选任何免费订阅源）"}</div>`;
   }
   return providerSources.map(s => {
     const tagColor = s.isToday ? "color:#67c23a;" : "color:#e6a23c;";
     const statusText = s.isToday ? "今日" : "回退";
     return `<div style="font-size:12px;color:var(--el-text-regular);font-family:monospace;word-break:break-all;margin-top:4px;"><strong style="${tagColor}">[${s.name} · ${s.date}${statusText} · ${s.nodeCount}个]</strong> ${s.targetUrl}</div>`;
   }).join("");
+}
+
+/**
+ * 渲染每日免费源可视化清单与多选勾选框（全不选表示取消拉取，至少勾选一个才生效）
+ */
+function renderFreeProviderChecklistHtml(selectedIds = [], type = "clash", providerSources = []) {
+  const sel = Array.isArray(selectedIds) ? selectedIds : [];
+  const rows = FREE_SOURCE_PROVIDERS.map(p => {
+    const checked = sel.includes(p.id);
+    const hit = (Array.isArray(providerSources) ? providerSources : []).find(s => s.id === p.id);
+    const tpl = p.buildUrl("{YYYYMMDD}", type);
+    const badge = hit
+      ? `<span style="font-size:11px;padding:1px 6px;border-radius:3px;background:${hit.isToday ? "#f0f9eb;color:#67c23a;border:1px solid #e1f3d8" : "#fdf6ec;color:#e6a23c;border:1px solid #faecd8"};">${hit.date}${hit.isToday ? " 今日" : " 回退"} · ${hit.nodeCount}个</span>`
+      : `<span style="font-size:11px;padding:1px 6px;border-radius:3px;background:#f4f4f5;color:#909399;border:1px solid #e9e9eb;">${checked ? "待拉取" : "未勾选"}</span>`;
+    return `<label style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 10px;border:1px solid var(--el-border-light);border-radius:4px;background:#fafafa;cursor:pointer;margin-bottom:6px;flex-wrap:wrap;"><span style="display:inline-flex;align-items:center;gap:8px;font-size:13px;"><input type="checkbox" name="freeProviderChk" value="${p.id}" ${checked ? "checked" : ""} onchange="updateFreeProviderTip()"><strong>${p.name}</strong><span style="font-size:11px;color:var(--el-text-secondary);font-family:monospace;word-break:break-all;">${tpl}</span></span>${badge}</label>`;
+  }).join("");
+  const tipHtml = sel.length === 0
+    ? `⚠ 当前未勾选任何订阅源（已取消拉取），请至少勾选 1 个订阅源才会生效拉取规则`
+    : `✓ 当前已勾选 ${sel.length} 个订阅源，点击【应用勾选源】即可按所选规则拉取（后台取消可设 <code>FREE_SOURCE_PROVIDER=none</code>）`;
+  const tipStyle = sel.length === 0
+    ? "background:#fef0f0;border:1px solid #fde2e2;color:#f56c6c;"
+    : "background:#f0f9eb;border:1px solid #e1f3d8;color:#67c23a;";
+  return `<div style="margin-bottom:14px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+      <span style="font-size:13px;font-weight:600;">免费订阅源（勾选生效，全不勾选则取消拉取）：</span>
+      <span style="display:inline-flex;gap:6px;">
+        <button type="button" class="btn btn-primary" style="padding:3px 10px;font-size:12px;" onclick="applyFreeProviders()">应用勾选源</button>
+        <button type="button" class="btn btn-default" style="padding:3px 10px;font-size:12px;" onclick="setAllFreeProviders(true)">全选</button>
+        <button type="button" class="btn btn-default" style="padding:3px 10px;font-size:12px;" onclick="setAllFreeProviders(false)">全不选</button>
+      </span>
+    </div>
+    ${rows}
+    <div id="freeProviderTip" style="${tipStyle}border-radius:4px;padding:6px 10px;font-size:12px;">${tipHtml}</div>
+  </div>`;
 }
 
 // ==================== 8. 订阅源与状态管理模块 ====================
@@ -1339,8 +1392,9 @@ async function resolveSubscriptionData({
 }) {
   const savedConfig = await getSavedConfig(env);
   const type = (requestedType || savedConfig.type || "clash").toLowerCase();
-  const rawProvider = String(requestedProvider || savedConfig.provider || "all").toLowerCase();
-  const provider = ["all", "datiya", "v2clash"].includes(rawProvider) ? rawProvider : "all";
+  const rawProvider = requestedProvider !== "" ? requestedProvider : savedConfig.provider;
+  const selectedProviders = parseSelectedFreeProviders(rawProvider);
+  const provider = normalizeProviderParam(selectedProviders);
   const manualUrl = requestedSource || (savedConfig.mode === "manual" ? savedConfig.manualUrl : "");
   const retryMinutes = Math.max(1, Number(requestedInterval) || savedConfig.retryInterval || DEFAULT_RETRY_INTERVAL_MINUTES);
   const retryCooldownMs = retryMinutes * 60 * 1000;
@@ -1350,7 +1404,17 @@ async function resolveSubscriptionData({
     const res = await fetch(manualUrl, { headers: { "User-Agent": "ClashforWindows/0.20.39", "Accept": "*/*" } });
     if (!res.ok) throw new Error(`手动源获取失败 [HTTP ${res.status}]: ${manualUrl}`);
     const content = await res.text(), dateMatch = manualUrl.match(/(\d{8})/);
-    return buildReturnData({ content, parsedNodes: null, targetUrl: manualUrl, sourceDate: dateMatch ? dateMatch[1] : "manual", isToday: true, mode: "manual", type, provider: "manual", providerSources: [], retryMinutes }, retryCooldownMs);
+    return buildReturnData({ content, parsedNodes: null, targetUrl: manualUrl, sourceDate: dateMatch ? dateMatch[1] : "manual", isToday: true, isDisabled: false, mode: "manual", type, provider: "manual", selectedProviders, providerSources: [], retryMinutes }, retryCooldownMs);
+  }
+
+  // 1.5 全不勾选订阅源 -> 取消拉取（不发起任何上游请求）
+  if (selectedProviders.length === 0) {
+    return {
+      content: "", parsedNodes: [], targetUrl: "", sourceDate: "", isToday: false, isDisabled: true,
+      mode: "auto", type, provider: "none", selectedProviders: [], providerSources: [], retryMinutes,
+      statusMsg: "已取消拉取（未勾选任何免费订阅源）",
+      lastRequestTime: 0, lastRequestTimeStr: "-", nextRequestTime: 0, nextRequestTimeStr: "已取消拉取", countdownSeconds: 0
+    };
   }
 
   // 2. 自动模式：基于北京时间 (UTC+8) 的日期自动递增，支持 Datiya + V2Clash 双源聚合与 7 天回退
@@ -1358,7 +1422,7 @@ async function resolveSubscriptionData({
   if (!forceRefresh && memoryState.isTodayReady && memoryState.date === todayStr && memoryState.type === type && memoryState.provider === provider && memoryState.content) {
     return buildReturnData({
       content: memoryState.content, parsedNodes: memoryState.parsedNodes, targetUrl: memoryState.targetUrl,
-      sourceDate: memoryState.date, isToday: true, mode: "auto", type, provider, providerSources: memoryState.providerSources, retryMinutes,
+      sourceDate: memoryState.date, isToday: true, isDisabled: false, mode: "auto", type, provider, selectedProviders, providerSources: memoryState.providerSources, retryMinutes,
       statusMsg: "今日数据已锁定 (停止探测)"
     }, retryCooldownMs);
   }
@@ -1368,7 +1432,7 @@ async function resolveSubscriptionData({
     const waitSeconds = Math.ceil((retryCooldownMs - timeSinceLastFail) / 1000);
     return buildReturnData({
       content: memoryState.content, parsedNodes: memoryState.parsedNodes, targetUrl: memoryState.targetUrl,
-      sourceDate: memoryState.date, isToday: false, mode: "auto", type, provider, providerSources: memoryState.providerSources, retryMinutes, isCoolingDown: true,
+      sourceDate: memoryState.date, isToday: false, isDisabled: false, mode: "auto", type, provider, selectedProviders, providerSources: memoryState.providerSources, retryMinutes, isCoolingDown: true,
       statusMsg: `今日源待发布，冷却重试中 (已回退，${waitSeconds} 秒后允许再次探测)`
     }, retryCooldownMs);
   }
@@ -1401,7 +1465,7 @@ async function resolveSubscriptionData({
         }
       }
     }
-    return buildReturnData({ content: okResults[0].content, parsedNodes: mergedNodes, targetUrl: combinedTargetUrl, sourceDate: latestDate, isToday: hasToday, mode: "auto", type, provider, providerSources, retryMinutes, statusMsg }, retryCooldownMs);
+    return buildReturnData({ content: okResults[0].content, parsedNodes: mergedNodes, targetUrl: combinedTargetUrl, sourceDate: latestDate, isToday: hasToday, isDisabled: false, mode: "auto", type, provider, selectedProviders, providerSources, retryMinutes, statusMsg }, retryCooldownMs);
   }
 
   // D. 全部渠道探测均失败 -> 记录失败时间戳并回退内存历史缓存
@@ -1409,7 +1473,7 @@ async function resolveSubscriptionData({
   if (memoryState.content && memoryState.type === type) {
     return buildReturnData({
       content: memoryState.content, parsedNodes: memoryState.parsedNodes, targetUrl: memoryState.targetUrl,
-      sourceDate: memoryState.date, isToday: false, mode: "auto", type, provider, providerSources: memoryState.providerSources, retryMinutes,
+      sourceDate: memoryState.date, isToday: false, isDisabled: false, mode: "auto", type, provider, selectedProviders, providerSources: memoryState.providerSources, retryMinutes,
       statusMsg: `今日数据尚未上传，已自动回退使用 ${memoryState.date} 数据`
     }, retryCooldownMs);
   }
@@ -1426,6 +1490,9 @@ async function handleScheduledTask(env = {}, ctx = null) {
   const todayStr = formatDate(bjNow);
   const bjHour = bjNow.getHours();
   const savedConfig = await getSavedConfig(env);
+  if (parseSelectedFreeProviders(savedConfig.provider).length === 0) {
+    return { success: true, skipped: true, disabled: true, message: "主订阅已取消拉取（未勾选任何免费源）" };
+  }
 
   let data = null;
   try {
@@ -2493,7 +2560,7 @@ function renderExtraTabScript(extraViews = [], activeTab = "main") {
 function renderDashboardHtml({
   subUrl, b64SubUrl, nodes, targetUrl, sourceDate, isToday, mode, type,
   authInfo = {}, renameOptions = {}, retryMinutes = 10, statusMsg = "",
-  timing = {}, barkConfig = {}, provider = "all", providerSources = [],
+  timing = {}, barkConfig = {}, provider = "all", selectedProviders = ["datiya", "v2clash"], isDisabled = false, providerSources = [],
   extraViews = [], extraView = null, activeTab = "main"
 }) {
   const views = Array.isArray(extraViews) && extraViews.length > 0 ? extraViews : (extraView ? [extraView] : [{ id: "sub-1", name: "HOS WARP", configured: false, nodes: [] }]);
@@ -2580,12 +2647,12 @@ function renderDashboardHtml({
       <div class="card-title">当前同步状态</div>
       <div class="meta-grid">
         <div class="meta-item"><div class="meta-label">已解析可用节点</div><div class="meta-value" style="color: var(--el-color-success);">${nodeCount} 个</div></div>
-        <div class="meta-item"><div class="meta-label">数据来源日期</div><div class="meta-value">${sourceDate} (${isAutoMode ? (isToday ? "今日已锁定" : "自动回退中") : "手动"})</div></div>
-        <div class="meta-item"><div class="meta-label">探测与回退状态</div><div class="meta-value" style="font-size: 13px; color: ${isToday ? 'var(--el-color-success)' : 'var(--el-color-warning)'};">${statusMsg || (isToday ? "已成功锁定今日数据" : "自动回退使用最新有效数据")}</div></div>
+        <div class="meta-item"><div class="meta-label">数据来源日期</div><div class="meta-value">${isDisabled ? "已取消拉取" : `${sourceDate} (${isAutoMode ? (isToday ? "今日已锁定" : "自动回退中") : "手动"})`}</div></div>
+        <div class="meta-item"><div class="meta-label">探测与回退状态</div><div class="meta-value" style="font-size: 13px; color: ${isDisabled ? 'var(--el-color-danger)' : (isToday ? 'var(--el-color-success)' : 'var(--el-color-warning)')};">${statusMsg || (isToday ? "已成功锁定今日数据" : "自动回退使用最新有效数据")}</div></div>
         <div class="meta-item"><div class="meta-label">安全鉴权状态</div><div class="meta-value" style="color: ${isProtected ? 'var(--el-color-success)' : 'var(--el-color-info)'};">${isProtected ? "已开启密码保护" : "公开访问"}</div></div>
         <div class="meta-item"><div class="meta-label">本次请求 (北京时间)</div><div class="meta-value" style="font-size: 13px;">${lastReqTime}</div></div>
-        <div class="meta-item"><div class="meta-label">下一次请求 (北京时间)</div><div class="meta-value" style="font-size: 13px; color: var(--el-color-primary);">${nextReqTime} ${isToday ? "(明日0点)" : "(重试探测)"}</div></div>
-        <div class="meta-item"><div class="meta-label">距离下一次请求倒计时</div><div class="meta-value" id="countdownBox" style="font-size: 14px; font-weight: 700; color: var(--el-color-primary); font-family: monospace;">计算中...</div></div>
+        <div class="meta-item"><div class="meta-label">下一次请求 (北京时间)</div><div class="meta-value" style="font-size: 13px; color: var(--el-color-primary);">${isDisabled ? "已取消拉取" : `${nextReqTime} ${isToday ? "(明日0点)" : "(重试探测)"}`}</div></div>
+        <div class="meta-item"><div class="meta-label">距离下一次请求倒计时</div><div class="meta-value" id="countdownBox" style="font-size: 14px; font-weight: 700; color: var(--el-color-primary); font-family: monospace;">${isDisabled ? "已取消拉取" : "计算中..."}</div></div>
       </div>
       <div class="meta-label">当前生效的上游源地址：</div>
       ${renderMainProviderSummaryHtml(providerSources, targetUrl)}
@@ -2594,12 +2661,7 @@ function renderDashboardHtml({
     <!-- 2. 数据源模式设置与手动编辑卡片 -->
     <div class="card">
       <div class="card-title">数据源模式与探测间隔设置</div>
-      <div style="margin-bottom: 12px;">
-        <span style="font-size: 13px; font-weight: 600; margin-right: 12px;">免费源渠道：</span>
-        <label class="radio-label"><input type="radio" name="freeProvider" value="all" ${provider !== "datiya" && provider !== "v2clash" ? "checked" : ""} onchange="switchProvider('all')"> 双源聚合 (Datiya + V2Clash)</label>
-        <label class="radio-label"><input type="radio" name="freeProvider" value="datiya" ${provider === "datiya" ? "checked" : ""} onchange="switchProvider('datiya')"> 仅 Datiya</label>
-        <label class="radio-label"><input type="radio" name="freeProvider" value="v2clash" ${provider === "v2clash" ? "checked" : ""} onchange="switchProvider('v2clash')"> 仅 V2Clash</label>
-      </div>
+      ${renderFreeProviderChecklistHtml(selectedProviders, type, providerSources)}
       <div style="margin-bottom: 14px;">
         <span style="font-size: 13px; font-weight: 600; margin-right: 12px;">运行模式：</span>
         <label class="radio-label"><input type="radio" name="workMode" value="auto" ${isAutoMode ? "checked" : ""} onchange="switchMode('auto')"> 自动日期递增模式 (每日00点后自动更新)</label>
@@ -2698,10 +2760,10 @@ function renderDashboardHtml({
 
   <script>
     const allNodes = ${escapedNodes};
-    let leftSec = ${countdownSec};
+    let leftSec = ${isDisabled ? -1 : countdownSec}, isMainDisabled = ${isDisabled ? "true" : "false"};
     function updateCountdown() {
-      const el = document.getElementById("countdownBox");
-      if (!el) return;
+      const el = document.getElementById("countdownBox"); if (!el) return;
+      if (isMainDisabled) { el.innerText = "已取消拉取"; return; }
       if (leftSec <= 0) { el.innerText = "00分00秒 (已到期可探测)"; return; }
       const h = Math.floor(leftSec / 3600), m = Math.floor((leftSec % 3600) / 60), s = leftSec % 60;
       el.innerText = (h > 0 ? h + "小时" : "") + String(m).padStart(2, "0") + "分" + String(s).padStart(2, "0") + "秒"; leftSec--;
@@ -2766,7 +2828,13 @@ function renderDashboardHtml({
       if (m === "auto") { const u = new URL(window.location.href); u.searchParams.delete("source"); u.searchParams.delete("mode"); window.location.href = u.toString(); }
     };
     const switchType = (t) => { const u = new URL(window.location.href); u.searchParams.set("type", t); window.location.href = u.toString(); };
-    const switchProvider = (p) => { const u = new URL(window.location.href); u.searchParams.set("provider", p); window.location.href = u.toString(); };
+    const updateFreeProviderTip = () => {
+      const n = document.querySelectorAll('input[name="freeProviderChk"]:checked').length, el = document.getElementById("freeProviderTip"); if (!el) return;
+      el.style.cssText = (n === 0 ? "background:#fef0f0;border:1px solid #fde2e2;color:#f56c6c;" : "background:#f0f9eb;border:1px solid #e1f3d8;color:#67c23a;") + "border-radius:4px;padding:6px 10px;font-size:12px;";
+      el.innerHTML = n === 0 ? "⚠ 当前未勾选任何订阅源（已取消拉取），请至少勾选 1 个订阅源才会生效拉取规则" : ("✓ 当前已勾选 " + n + " 个订阅源，点击【应用勾选源】生效");
+    };
+    const applyFreeProviders = () => { const all = document.querySelectorAll('input[name="freeProviderChk"]'), vals = Array.from(all).filter(c => c.checked).map(c => c.value), u = new URL(window.location.href); u.searchParams.set("provider", vals.length === 0 ? "none" : (vals.length >= all.length ? "all" : vals.join(","))); window.location.href = u.toString(); };
+    const setAllFreeProviders = (chk) => { document.querySelectorAll('input[name="freeProviderChk"]').forEach(c => { c.checked = Boolean(chk); }); applyFreeProviders(); };
     const applyManualUrl = () => { const val = document.getElementById("customInput").value.trim(); if (!val) return alert("请输入有效地址"); const u = new URL(window.location.href); u.searchParams.set("source", val); window.location.href = u.toString(); };
     const applyInterval = () => { const val = document.getElementById("intervalInput").value.trim(); const u = new URL(window.location.href); if (val) u.searchParams.set("retry_interval", val); window.location.href = u.toString(); };
     const applyRenameOptions = () => { const fn = document.getElementById("firstNameInput").value.trim(), p = document.getElementById("prefixInput").value, u = new URL(window.location.href); if (fn) u.searchParams.set("first_name", fn); else u.searchParams.delete("first_name"); if (p) u.searchParams.set("prefix", p); else u.searchParams.delete("prefix"); window.location.href = u.toString(); };
@@ -3112,7 +3180,7 @@ export default {
     // 2. 提取请求参数
     const requestedSource = searchParams.get("source") || searchParams.get("url") || "";
     const requestedType = searchParams.get("type") || ""; // clash | v2ray
-    const requestedProvider = (searchParams.get("provider") || "").toLowerCase(); // all | datiya | v2clash
+    const requestedProvider = searchParams.has("provider") ? (searchParams.get("provider") || "none").toLowerCase() : ""; // all | none | datiya,v2clash
     const requestedInterval = searchParams.get("retry_interval") || searchParams.get("interval") || null;
     const format = (searchParams.get("format") || "").toLowerCase();
     const isB64 = searchParams.get("b64") === "1" || searchParams.get("b64") === "true" || format === "base64" || format === "b64";
@@ -3156,15 +3224,13 @@ export default {
         requestedSource, requestedType, requestedProvider, requestedInterval, forceRefresh, env, ctx,
         triggerSource: isClientRequest ? "订阅拉取触发" : "控制台访问触发"
       });
-      let nodes = Array.isArray(data.parsedNodes) && data.parsedNodes.length > 0 ? data.parsedNodes : parseSubscription(data.content);
-
-      // 5. 广告宣传信息清洗与节点自定义重命名（首节点自动附带日部分）
-      nodes = processAndRenameNodes(nodes, { firstName, prefix, sourceDate: data.sourceDate });
-
-      // 6. 关键词过滤
-      if (filterKeyword) {
-        const kw = filterKeyword.toLowerCase();
-        nodes = nodes.filter(n => decodeURIComponent(n).toLowerCase().includes(kw));
+      let nodes = data.isDisabled ? [] : (Array.isArray(data.parsedNodes) && data.parsedNodes.length > 0 ? data.parsedNodes : parseSubscription(data.content));
+      if (!data.isDisabled) {
+        nodes = processAndRenameNodes(nodes, { firstName, prefix, sourceDate: data.sourceDate });
+        if (filterKeyword) {
+          const kw = filterKeyword.toLowerCase();
+          nodes = nodes.filter(n => decodeURIComponent(n).toLowerCase().includes(kw));
+        }
       }
 
       // 7. 客户端请求 -> 输出纯文本节点列表或 Base64 订阅
@@ -3186,7 +3252,8 @@ export default {
           "X-Total-Nodes": String(nodes.length),
           "X-Source-Date": encodeURIComponent(String(data.sourceDate || "unknown")),
           "X-Source-Type": encodeURIComponent(String(data.type)),
-          "X-Source-Providers": encodeURIComponent((data.providerSources || []).map(s => `${s.id}:${s.date}`).join(",")),
+          "X-Source-Providers": encodeURIComponent(data.isDisabled ? "none" : (data.providerSources || []).map(s => `${s.id}:${s.date}`).join(",")),
+          ...(data.isDisabled ? { "X-Status": "disabled" } : {}),
           "X-Last-Request-Time": encodeURIComponent(data.lastRequestTimeStr || ""),
           "X-Next-Request-Time": encodeURIComponent(data.nextRequestTimeStr || ""),
           "X-Countdown-Seconds": String(data.countdownSeconds || 0)
@@ -3237,6 +3304,8 @@ export default {
         },
         barkConfig: savedConfig,
         provider: data.provider || "all",
+        selectedProviders: Array.isArray(data.selectedProviders) ? data.selectedProviders : ["datiya", "v2clash"],
+        isDisabled: Boolean(data.isDisabled),
         providerSources: data.providerSources || [],
         extraViews,
         activeTab

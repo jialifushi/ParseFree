@@ -66,7 +66,7 @@ export default {
     // 2. 提取请求参数
     const requestedSource = searchParams.get("source") || searchParams.get("url") || "";
     const requestedType = searchParams.get("type") || ""; // clash | v2ray
-    const requestedProvider = (searchParams.get("provider") || "").toLowerCase(); // all | datiya | v2clash
+    const requestedProvider = searchParams.has("provider") ? (searchParams.get("provider") || "none").toLowerCase() : ""; // all | none | datiya,v2clash
     const requestedInterval = searchParams.get("retry_interval") || searchParams.get("interval") || null;
     const format = (searchParams.get("format") || "").toLowerCase();
     const isB64 = searchParams.get("b64") === "1" || searchParams.get("b64") === "true" || format === "base64" || format === "b64";
@@ -110,15 +110,13 @@ export default {
         requestedSource, requestedType, requestedProvider, requestedInterval, forceRefresh, env, ctx,
         triggerSource: isClientRequest ? "订阅拉取触发" : "控制台访问触发"
       });
-      let nodes = Array.isArray(data.parsedNodes) && data.parsedNodes.length > 0 ? data.parsedNodes : parseSubscription(data.content);
-
-      // 5. 广告宣传信息清洗与节点自定义重命名（首节点自动附带日部分）
-      nodes = processAndRenameNodes(nodes, { firstName, prefix, sourceDate: data.sourceDate });
-
-      // 6. 关键词过滤
-      if (filterKeyword) {
-        const kw = filterKeyword.toLowerCase();
-        nodes = nodes.filter(n => decodeURIComponent(n).toLowerCase().includes(kw));
+      let nodes = data.isDisabled ? [] : (Array.isArray(data.parsedNodes) && data.parsedNodes.length > 0 ? data.parsedNodes : parseSubscription(data.content));
+      if (!data.isDisabled) {
+        nodes = processAndRenameNodes(nodes, { firstName, prefix, sourceDate: data.sourceDate });
+        if (filterKeyword) {
+          const kw = filterKeyword.toLowerCase();
+          nodes = nodes.filter(n => decodeURIComponent(n).toLowerCase().includes(kw));
+        }
       }
 
       // 7. 客户端请求 -> 输出纯文本节点列表或 Base64 订阅
@@ -140,7 +138,8 @@ export default {
           "X-Total-Nodes": String(nodes.length),
           "X-Source-Date": encodeURIComponent(String(data.sourceDate || "unknown")),
           "X-Source-Type": encodeURIComponent(String(data.type)),
-          "X-Source-Providers": encodeURIComponent((data.providerSources || []).map(s => `${s.id}:${s.date}`).join(",")),
+          "X-Source-Providers": encodeURIComponent(data.isDisabled ? "none" : (data.providerSources || []).map(s => `${s.id}:${s.date}`).join(",")),
+          ...(data.isDisabled ? { "X-Status": "disabled" } : {}),
           "X-Last-Request-Time": encodeURIComponent(data.lastRequestTimeStr || ""),
           "X-Next-Request-Time": encodeURIComponent(data.nextRequestTimeStr || ""),
           "X-Countdown-Seconds": String(data.countdownSeconds || 0)
@@ -191,6 +190,8 @@ export default {
         },
         barkConfig: savedConfig,
         provider: data.provider || "all",
+        selectedProviders: Array.isArray(data.selectedProviders) ? data.selectedProviders : ["datiya", "v2clash"],
+        isDisabled: Boolean(data.isDisabled),
         providerSources: data.providerSources || [],
         extraViews,
         activeTab

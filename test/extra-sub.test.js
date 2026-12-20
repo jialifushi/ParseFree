@@ -5,7 +5,8 @@ import { renameExtraNodes } from "../src/renamer.js";
 import { parseTimeHm, computeDailyTargetMeta, parseSubscriptionUserinfo, formatDate, getBeijingDate } from "../src/utils.js";
 import { applyDateTemplate, handleExtraScheduledTask, handleAllExtraScheduledTasks } from "../src/extra-sub.js";
 import { listExtraConfigs, parseExtraUrlLines } from "../src/extra-registry.js";
-import { buildProviderSourceUrl } from "../src/free-sources.js";
+import { buildProviderSourceUrl, parseSelectedFreeProviders, normalizeProviderParam } from "../src/free-sources.js";
+import { handleScheduledTask } from "../src/manager.js";
 import { processAndRenameNodes } from "../src/renamer.js";
 import { buildExtraDashboardViews } from "../src/api.js";
 import { renderDashboardHtml } from "../src/ui.js";
@@ -363,7 +364,42 @@ async function runExtraTests() {
     const cleaned = processAndRenameNodes(watermarked, { sourceDate: "20261218" });
     assert.strictEqual(decodeURIComponent(cleaned[0].split("#")[1]), "HOS Daily官方维护18");
     assert.strictEqual(decodeURIComponent(cleaned[1].split("#")[1]), "HOS自动化线路 US美国 (2)");
-    console.log("9. ✓ v2clash.blog 免费源 URL 规则与节点水印清理校验通过");
+    // 9.1 每日免费源多选勾选解析与全不选取消拉取校验（确保 0 次上游请求）
+    assert.deepStrictEqual(parseSelectedFreeProviders("all"), ["datiya", "v2clash"]);
+    assert.deepStrictEqual(parseSelectedFreeProviders("datiya,v2clash"), ["datiya", "v2clash"]);
+    assert.deepStrictEqual(parseSelectedFreeProviders("v2clash"), ["v2clash"]);
+    assert.deepStrictEqual(parseSelectedFreeProviders("none"), []);
+    assert.deepStrictEqual(parseSelectedFreeProviders("off"), []);
+    assert.strictEqual(normalizeProviderParam([]), "none");
+    assert.strictEqual(normalizeProviderParam(["datiya", "v2clash"]), "all");
+    assert.strictEqual(normalizeProviderParam(["v2clash"]), "v2clash");
+
+    let upstreamCalls = 0;
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = async (u, init) => { upstreamCalls++; return prevFetch(u, init); };
+    try {
+      const disSub = await worker.fetch(new Request("http://localhost/sub?provider=none"), {});
+      assert.strictEqual(disSub.status, 200);
+      assert.strictEqual(await disSub.text(), "");
+      assert.strictEqual(disSub.headers.get("X-Total-Nodes"), "0");
+      assert.strictEqual(disSub.headers.get("X-Source-Providers"), "none");
+      assert.strictEqual(disSub.headers.get("X-Status"), "disabled");
+
+      const disCron = await handleScheduledTask({ FREE_SOURCE_PROVIDER: "none" });
+      assert.strictEqual(disCron.disabled, true);
+      assert.strictEqual(disCron.skipped, true);
+      assert.strictEqual(upstreamCalls, 0, "全不勾选时严禁发起任何上游网络请求");
+
+      const disHtmlRes = await worker.fetch(new Request("http://localhost/?provider=none", { headers: { "user-agent": "Mozilla/5.0" } }), {});
+      assert.strictEqual(disHtmlRes.status, 200);
+      const disHtml = await disHtmlRes.text();
+      assert(disHtml.includes("freeProviderChk") && disHtml.includes("已取消拉取") && !disHtml.includes('name="freeProviderChk" value="datiya" checked') && !disHtml.includes('name="freeProviderChk" value="v2clash" checked'));
+      const disScript = disHtml.match(/<script>([\s\S]*?)<\/script>/);
+      new vm.Script(disScript[1]);
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+    console.log("9. ✓ v2clash.blog 规则、水印清理、免费源勾选清单与全不选取消拉取 (0请求) 校验通过");
 
     const rMultiDist = await distWorkerModule.fetch(new Request("http://localhost/extra/sub-2/sub?b64=1"), multiEnv, wm.ctx);
     const rMultiRoot = await rootWorkerModule.fetch(new Request("http://localhost/extra/sub-2/sub?b64=1"), multiEnv, wm.ctx);
