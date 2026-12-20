@@ -1389,10 +1389,142 @@ async function handleScheduledTask(env = {}, ctx = null) {
   return { success: true, isToday: false, date: (data && data.sourceDate) || memoryState.date, message: "今日新源待发布，已回退数据" };
 }
 
-// ==================== 8. 独立定时订阅管理模块 ====================
+// ==================== 8. 独立订阅配置注册模块 ====================
 /**
- * 独立定时订阅源管理模块 (Mihomo / Clash Meta & 小火箭)
- * 支持动态日期模板、7天自动回退、UA 自适应降级、每日定时锁定 (默认 21:30) 与免 KV Edge Cache 持久化
+ * 多独立订阅配置注册表模块
+ * 支持兼容单订阅环境变量 (EXTRA_SUB_URL)、编号槽位 (EXTRA_SUB_URL_2..10) 与 JSON 批量配置 (EXTRA_SUBS_JSON)
+ */
+
+
+
+const DEFAULT_EXTRA_TIME = "21:30";
+const DEFAULT_EXTRA_NAME = "HOS WARP";
+const DEFAULT_EXTRA_RETRY_MINUTES = 30;
+
+function parseExtraBool(val, fallback = true) {
+  if (val === undefined || val === null || val === "") return fallback;
+  if (val === false || val === "0" || String(val).toLowerCase() === "false") return false;
+  if (val === true || val === "1" || String(val).toLowerCase() === "true") return true;
+  return fallback;
+}
+
+function sanitizeExtraId(raw = "", fallback = "sub-1") {
+  const clean = String(raw || "").trim().replace(/[^a-zA-Z0-9_-]/g, "");
+  return clean || fallback;
+}
+
+/**
+ * 规范化单个独立订阅配置对象
+ */
+function normalizeExtraConfigItem(item = {}, index = 0) {
+  const rawUa = String(item.uaMode || item.ua || "auto").toLowerCase();
+  const uaMode = ["mihomo", "shadowrocket", "clashmeta", "auto"].includes(rawUa) ? rawUa : "auto";
+  const dateMode = String(item.dateMode || item.mode || "auto").toLowerCase() === "fixed" ? "fixed" : "auto";
+  const rawTime = String(item.scheduleTime || item.time || DEFAULT_EXTRA_TIME).trim().toLowerCase();
+  let scheduleEnabled = true;
+  if (item.scheduleEnabled !== undefined) scheduleEnabled = parseExtraBool(item.scheduleEnabled, true);
+  else if (rawTime === "off" || rawTime === "manual" || rawTime === "none") scheduleEnabled = false;
+  const fallbackName = index === 0 ? DEFAULT_EXTRA_NAME : `独立订阅 ${index + 1}`;
+  return {
+    id: sanitizeExtraId(item.id, `sub-${index + 1}`),
+    name: String(item.name || fallbackName).trim() || fallbackName,
+    url: String(item.url || "").trim(),
+    uaMode,
+    dateMode,
+    scheduleEnabled,
+    scheduleTime: parseTimeHm(rawTime).normalized,
+    firstName: item.firstName !== undefined ? String(item.firstName) : "",
+    prefix: item.prefix !== undefined ? String(item.prefix) : "",
+    retryMinutes: Math.max(5, Number(item.retryMinutes || item.retryInterval) || DEFAULT_EXTRA_RETRY_MINUTES),
+    fromEnv: Boolean(item.fromEnv)
+  };
+}
+
+/**
+ * 读取全部环境变量 / KV 独立订阅配置列表（至少返回 1 个默认 HOS WARP 槽位）
+ */
+function listExtraConfigs(env = {}, savedConfig = {}) {
+  const items = [];
+  const seenIds = new Set();
+  const pushUnique = (rawItem, idx, fromEnv = true) => {
+    const norm = normalizeExtraConfigItem({ ...rawItem, fromEnv }, idx);
+    if (!norm.url || seenIds.has(norm.id.toLowerCase())) return;
+    seenIds.add(norm.id.toLowerCase());
+    items.push(norm);
+  };
+
+  // 1. JSON 批量配置 (EXTRA_SUBS_JSON)
+  if (env.EXTRA_SUBS_JSON) {
+    try {
+      const parsed = JSON.parse(String(env.EXTRA_SUBS_JSON));
+      if (Array.isArray(parsed)) {
+        parsed.forEach((it, idx) => {
+          if (it && typeof it === "object") pushUnique(it, idx, true);
+        });
+      }
+    } catch (e) {}
+  }
+
+  // 2. 兼容原单订阅槽位 1 (EXTRA_SUB_URL / savedConfig.extraUrl)
+  const slot1Url = String(savedConfig.extraUrl || env.EXTRA_SUB_URL || "").trim();
+  if (slot1Url) {
+    const slot1Time = savedConfig.extraTime || env.EXTRA_SUB_TIME || DEFAULT_EXTRA_TIME;
+    const slot1Sched = savedConfig.extraScheduleEnabled !== undefined
+      ? savedConfig.extraScheduleEnabled
+      : (env.EXTRA_SCHEDULE_ENABLED !== undefined ? env.EXTRA_SCHEDULE_ENABLED : undefined);
+    pushUnique({
+      id: "sub-1",
+      name: savedConfig.extraName || env.EXTRA_SUB_NAME || DEFAULT_EXTRA_NAME,
+      url: slot1Url,
+      uaMode: savedConfig.extraUa || env.EXTRA_SUB_UA || "auto",
+      dateMode: savedConfig.extraDateMode || env.EXTRA_SUB_MODE || "auto",
+      scheduleTime: slot1Time,
+      scheduleEnabled: slot1Sched,
+      firstName: savedConfig.extraFirstName !== undefined ? savedConfig.extraFirstName : (env.EXTRA_FIRST_NODE_NAME || ""),
+      prefix: savedConfig.extraPrefix !== undefined ? savedConfig.extraPrefix : (env.EXTRA_NODE_PREFIX || ""),
+      retryInterval: savedConfig.extraRetryInterval || env.EXTRA_RETRY_INTERVAL_MINUTES
+    }, 0, true);
+  }
+
+  // 3. 编号槽位 2..10 (EXTRA_SUB_URL_2 ~ EXTRA_SUB_URL_10)
+  for (let i = 2; i <= 10; i++) {
+    const urlVal = String(env[`EXTRA_SUB_URL_${i}`] || "").trim();
+    if (!urlVal) continue;
+    pushUnique({
+      id: env[`EXTRA_SUB_ID_${i}`] || `sub-${i}`,
+      name: env[`EXTRA_SUB_NAME_${i}`] || `独立订阅 ${i}`,
+      url: urlVal,
+      uaMode: env[`EXTRA_SUB_UA_${i}`] || "auto",
+      dateMode: env[`EXTRA_SUB_MODE_${i}`] || "auto",
+      scheduleTime: env[`EXTRA_SUB_TIME_${i}`] || DEFAULT_EXTRA_TIME,
+      scheduleEnabled: env[`EXTRA_SCHEDULE_ENABLED_${i}`],
+      firstName: env[`EXTRA_FIRST_NODE_NAME_${i}`] || "",
+      prefix: env[`EXTRA_NODE_PREFIX_${i}`] || "",
+      retryInterval: env[`EXTRA_RETRY_INTERVAL_MINUTES_${i}`] || env.EXTRA_RETRY_INTERVAL_MINUTES
+    }, i - 1, true);
+  }
+
+  if (items.length === 0) {
+    return [normalizeExtraConfigItem({ id: "sub-1", name: DEFAULT_EXTRA_NAME, url: "", fromEnv: false }, 0)];
+  }
+  return items;
+}
+
+/**
+ * 按 ID 查找独立订阅配置（兼容 "1" -> "sub-1"，未命中回退首个槽位）
+ */
+function findExtraConfigById(id = "", env = {}, savedConfig = {}) {
+  const list = listExtraConfigs(env, savedConfig);
+  const raw = String(id || "").trim().toLowerCase();
+  if (!raw) return list[0];
+  const mapped = /^\d+$/.test(raw) ? `sub-${raw}` : raw;
+  return list.find(it => it.id.toLowerCase() === raw || it.id.toLowerCase() === mapped) || list[0];
+}
+
+// ==================== 9. 独立定时订阅管理模块 ====================
+/**
+ * 独立定时订阅源管理模块 (多订阅 Map 状态机，支持 Mihomo / Clash Meta & 小火箭)
+ * 支持动态日期模板、7天自动回退、UA 自适应降级、每日定时锁定 / 纯手动模式与免 KV Edge Cache 持久化
  */
 
 
@@ -1400,22 +1532,27 @@ async function handleScheduledTask(env = {}, ctx = null) {
 
 
 
-const DEFAULT_EXTRA_TIME = "21:30";
-const DEFAULT_EXTRA_NAME = "HOS WARP";
-const DEFAULT_EXTRA_RETRY_MINUTES = 30;
+
 const EXTRA_UA_MAP = {
   mihomo: "clash-verge/v2.2.3 mihomo/1.19.2",
   shadowrocket: "Shadowrocket/2100 CFNetwork/1408.0.4 Darwin/22.5.0",
   clashmeta: "ClashMetaForAndroid/2.11.5"
 };
 
-let extraState = {
-  urlKey: "", date: "", lockedDate: "", rawContent: "", isYaml: false, uaUsed: "", targetUrl: "",
-  userinfoRaw: "", lastSuccessTime: 0, lastFailedTime: 0, lastRequestTime: 0, dataVersion: 1
-};
+const extraStateMap = new Map();
+let extraGlobalVersion = 1;
 
-const getExtraCacheVersion = () => extraState.dataVersion || 1;
-const bumpExtraCacheVersion = () => (extraState.dataVersion = Date.now());
+const getExtraCacheVersion = () => extraGlobalVersion;
+const bumpExtraCacheVersion = () => (extraGlobalVersion = Date.now());
+
+function setExtraMemoryState(urlKey, state) {
+  if (!urlKey) return;
+  extraStateMap.set(urlKey, state);
+  if (extraStateMap.size > 30) {
+    const oldestKey = extraStateMap.keys().next().value;
+    if (oldestKey) extraStateMap.delete(oldestKey);
+  }
+}
 
 function buildExtraUrlKey(url = "", uaMode = "auto", dateMode = "auto") {
   const raw = `${url}|${uaMode}|${dateMode}`;
@@ -1424,25 +1561,9 @@ function buildExtraUrlKey(url = "", uaMode = "auto", dateMode = "auto") {
   return (h >>> 0).toString(16);
 }
 
-/** 读取独立订阅配置（环境变量 / KV） */
-function getExtraConfig(env = {}, savedConfig = {}) {
-  const rawUa = String(savedConfig.extraUa || env.EXTRA_SUB_UA || "auto").toLowerCase();
-  const uaMode = ["mihomo", "shadowrocket", "clashmeta", "auto"].includes(rawUa) ? rawUa : "auto";
-  const dateMode = String(savedConfig.extraDateMode || env.EXTRA_SUB_MODE || "auto").toLowerCase() === "fixed" ? "fixed" : "auto";
-  const rawTime = String(savedConfig.extraTime || env.EXTRA_SUB_TIME || DEFAULT_EXTRA_TIME).trim().toLowerCase();
-  let scheduleEnabled = true;
-  if (savedConfig.extraScheduleEnabled !== undefined) scheduleEnabled = Boolean(savedConfig.extraScheduleEnabled);
-  else if (env.EXTRA_SCHEDULE_ENABLED === "0" || String(env.EXTRA_SCHEDULE_ENABLED).toLowerCase() === "false") scheduleEnabled = false;
-  else if (rawTime === "off" || rawTime === "manual" || rawTime === "none") scheduleEnabled = false;
-  return {
-    url: String(savedConfig.extraUrl || env.EXTRA_SUB_URL || "").trim(),
-    name: String(savedConfig.extraName || env.EXTRA_SUB_NAME || DEFAULT_EXTRA_NAME).trim() || DEFAULT_EXTRA_NAME,
-    uaMode, dateMode, scheduleEnabled,
-    scheduleTime: parseTimeHm(rawTime).normalized,
-    firstName: savedConfig.extraFirstName !== undefined ? String(savedConfig.extraFirstName) : String(env.EXTRA_FIRST_NODE_NAME || ""),
-    prefix: savedConfig.extraPrefix !== undefined ? String(savedConfig.extraPrefix) : String(env.EXTRA_NODE_PREFIX || ""),
-    retryMinutes: Math.max(5, Number(savedConfig.extraRetryInterval || env.EXTRA_RETRY_INTERVAL_MINUTES) || DEFAULT_EXTRA_RETRY_MINUTES)
-  };
+/** 兼容单订阅配置读取入口 */
+function getExtraConfig(env = {}, savedConfig = {}, id = "") {
+  return findExtraConfigById(id, env, savedConfig);
 }
 
 /** 动态日期模板替换：仅替换占位符或路径部分，避免误改 ?token= 参数 */
@@ -1485,7 +1606,7 @@ async function fetchExtraContent(targetUrl, uaMode = "auto") {
         return { ok: true, content: cleanText, isYaml, uaUsed: ua, nodeCount: parsed.length, userinfoRaw: res.headers.get("subscription-userinfo") || "" };
       }
       const ct = res.headers.get("content-type") || "unknown";
-      const snippet = text.replace(/\s+/g, " ").trim().slice(0, 60);
+      const snippet = cleanText.replace(/\s+/g, " ").trim().slice(0, 60);
       logs.push(`${ua}: HTTP ${res.status} 未识别为节点(${ct}, 片段:${snippet})`);
     } catch (err) { logs.push(`${ua}: ${err.message}`); }
   }
@@ -1509,10 +1630,10 @@ function buildExtraResponse(base, cfg, stateRef) {
   const nowMs = Date.now();
   const timing = computeDailyTargetMeta({ targetTimeStr: cfg.scheduleTime, isTodayLocked: Boolean(base.isTodayLocked), lastFailedTime: stateRef.lastFailedTime || 0, retryCooldownMs: cfg.retryMinutes * 60 * 1000, nowMs });
   return {
-    ...base, name: cfg.name, urlTemplate: cfg.url, uaMode: cfg.uaMode, dateMode: cfg.dateMode,
-    scheduleEnabled: cfg.scheduleEnabled, scheduleTime: timing.targetTimeStr, retryMinutes: cfg.retryMinutes,
-    firstName: cfg.firstName, prefix: cfg.prefix, nodes: base.rawContent ? parseSubscription(base.rawContent) : [],
-    userinfo: parseSubscriptionUserinfo(base.userinfoRaw || ""),
+    ...base, id: cfg.id, fromEnv: Boolean(cfg.fromEnv), name: cfg.name, urlTemplate: cfg.url,
+    uaMode: cfg.uaMode, dateMode: cfg.dateMode, scheduleEnabled: cfg.scheduleEnabled,
+    scheduleTime: timing.targetTimeStr, retryMinutes: cfg.retryMinutes, firstName: cfg.firstName, prefix: cfg.prefix,
+    nodes: base.rawContent ? parseSubscription(base.rawContent) : [], userinfo: parseSubscriptionUserinfo(base.userinfoRaw || ""),
     lastRequestTime: stateRef.lastRequestTime || nowMs, lastRequestTimeStr: formatBeijingDateTime(stateRef.lastRequestTime || nowMs),
     nextRequestTime: cfg.scheduleEnabled ? timing.nextRequestTime : 0,
     nextRequestTimeStr: cfg.scheduleEnabled ? timing.nextRequestTimeStr : "已取消定时 (仅手动拉取)",
@@ -1520,61 +1641,52 @@ function buildExtraResponse(base, cfg, stateRef) {
   };
 }
 
-function parseScheduleFlag(val, fallback) {
-  if (val === undefined || val === null || val === "") return fallback;
-  if (val === false || val === "0" || String(val).toLowerCase() === "false") return false;
-  if (val === true || val === "1" || String(val).toLowerCase() === "true") return true;
-  return fallback;
-}
-
-/** 解析独立订阅源状态机（免 KV 持久化、每日定时锁定 / 手动模式与 7 天日期回退） */
+/** 解析单个独立订阅源状态机（按 urlKey 独立隔离缓存） */
 async function resolveExtraSubscription({
-  requestedUrl = "", requestedName = "", requestedUa = "", requestedMode = "",
+  requestedId = "", requestedUrl = "", requestedName = "", requestedUa = "", requestedMode = "",
   requestedTime = "", requestedSchedule = null, requestedFirstName = null, requestedPrefix = null,
   forceRefresh = false, isCron = false, triggerSource = "访问触发", env = {}, ctx = null
 } = {}) {
   const savedConfig = await getSavedConfig(env);
-  const envCfg = getExtraConfig(env, savedConfig);
+  const envCfg = findExtraConfigById(requestedId, env, savedConfig);
+  const isCustomLocal = requestedId && String(requestedId).startsWith("local-");
+  const baseCfg = isCustomLocal
+    ? { id: String(requestedId), name: DEFAULT_EXTRA_NAME, url: "", uaMode: "auto", dateMode: "auto", scheduleEnabled: false, scheduleTime: DEFAULT_EXTRA_TIME, firstName: "", prefix: "", retryMinutes: DEFAULT_EXTRA_RETRY_MINUTES, fromEnv: false }
+    : envCfg;
   const cfg = {
-    ...envCfg,
-    url: String(requestedUrl || envCfg.url || "").trim(),
-    name: String(requestedName || envCfg.name || DEFAULT_EXTRA_NAME).trim() || DEFAULT_EXTRA_NAME,
-    uaMode: ["mihomo", "shadowrocket", "clashmeta", "auto"].includes(String(requestedUa).toLowerCase()) ? String(requestedUa).toLowerCase() : envCfg.uaMode,
-    dateMode: requestedMode === "fixed" ? "fixed" : (requestedMode === "auto" ? "auto" : envCfg.dateMode),
-    scheduleEnabled: parseScheduleFlag(requestedSchedule, envCfg.scheduleEnabled),
-    scheduleTime: requestedTime ? parseTimeHm(requestedTime).normalized : envCfg.scheduleTime,
-    firstName: requestedFirstName !== null && requestedFirstName !== undefined ? String(requestedFirstName) : envCfg.firstName,
-    prefix: requestedPrefix !== null && requestedPrefix !== undefined ? String(requestedPrefix) : envCfg.prefix
+    ...baseCfg,
+    url: String(requestedUrl || baseCfg.url || "").trim(),
+    name: String(requestedName || baseCfg.name || DEFAULT_EXTRA_NAME).trim() || DEFAULT_EXTRA_NAME,
+    uaMode: ["mihomo", "shadowrocket", "clashmeta", "auto"].includes(String(requestedUa).toLowerCase()) ? String(requestedUa).toLowerCase() : baseCfg.uaMode,
+    dateMode: requestedMode === "fixed" ? "fixed" : (requestedMode === "auto" ? "auto" : baseCfg.dateMode),
+    scheduleEnabled: parseExtraBool(requestedSchedule, baseCfg.scheduleEnabled),
+    scheduleTime: requestedTime ? parseTimeHm(requestedTime).normalized : baseCfg.scheduleTime,
+    firstName: requestedFirstName !== null && requestedFirstName !== undefined ? String(requestedFirstName) : baseCfg.firstName,
+    prefix: requestedPrefix !== null && requestedPrefix !== undefined ? String(requestedPrefix) : baseCfg.prefix
   };
 
   if (!cfg.url) {
     return buildExtraResponse({
       configured: false, rawContent: "", isYaml: false, uaUsed: "", targetUrl: "",
       sourceDate: "", isToday: false, isTodayLocked: false, userinfoRaw: "",
-      statusMsg: "尚未配置独立订阅地址，可在下方填写测试或在 CF 环境变量设置 EXTRA_SUB_URL"
+      statusMsg: "尚未配置订阅地址，可直接填写链接拉取或在 CF 环境变量配置 EXTRA_SUB_URL"
     }, cfg, { lastFailedTime: 0, lastRequestTime: 0 });
   }
 
-  const bjNow = getBeijingDate();
-  const todayStr = formatDate(bjNow);
+  const bjNow = getBeijingDate(), todayStr = formatDate(bjNow);
   const { hour: targetHour, minute: targetMinute } = parseTimeHm(cfg.scheduleTime);
-  const nowMin = bjNow.getHours() * 60 + bjNow.getMinutes();
-  const targetMin = targetHour * 60 + targetMinute;
+  const nowMin = bjNow.getHours() * 60 + bjNow.getMinutes(), targetMin = targetHour * 60 + targetMinute;
   const urlKey = buildExtraUrlKey(cfg.url, cfg.uaMode, cfg.dateMode);
 
-  // 1. 若未强制刷新，优先命中内存或 Edge Cache 持久化缓存
-  let cachedState = extraState.urlKey === urlKey && extraState.rawContent ? extraState : null;
+  let cachedState = extraStateMap.get(urlKey) || null;
   if (!cachedState && !forceRefresh) {
     const edgeData = await readExtraEdgeCache(urlKey);
-    if (edgeData && edgeData.rawContent) {
-      cachedState = { ...edgeData, urlKey };
-      extraState = { ...extraState, ...cachedState };
-    }
+    if (edgeData && edgeData.rawContent) { cachedState = { ...edgeData, urlKey }; setExtraMemoryState(urlKey, cachedState); }
   }
-  if (!forceRefresh && cachedState) {
+  if (!forceRefresh && cachedState && cachedState.rawContent) {
     const lockedToday = cachedState.lockedDate === todayStr;
-    const manualWithCache = !cfg.scheduleEnabled && Boolean(cachedState.rawContent);
-    const beforeScheduleWithCache = nowMin < targetMin && Boolean(cachedState.rawContent);
+    const manualWithCache = !cfg.scheduleEnabled;
+    const beforeScheduleWithCache = nowMin < targetMin;
     if (manualWithCache || lockedToday || beforeScheduleWithCache) {
       return buildExtraResponse({
         configured: true, rawContent: cachedState.rawContent, isYaml: cachedState.isYaml,
@@ -1585,7 +1697,6 @@ async function resolveExtraSubscription({
     }
   }
 
-  // 2. 判定是否为带日期变化的动态订阅 URL
   const urlToday = applyDateTemplate(cfg.url, bjNow, cfg.dateMode);
   const urlYest = applyDateTemplate(cfg.url, new Date(bjNow.getTime() - 86400000), cfg.dateMode);
   const isDated = urlToday !== urlYest;
@@ -1600,14 +1711,14 @@ async function resolveExtraSubscription({
     if (fetched && fetched.ok) {
       const nowMs = Date.now(), isToday = offset === 0;
       const shouldLock = cfg.scheduleEnabled && isToday && (isCron || forceRefresh || nowMin >= targetMin);
+      const prevLocked = cachedState?.lockedDate || "";
       const nextState = {
-        urlKey, date: isDated ? probeDateStr : todayStr,
-        lockedDate: shouldLock ? todayStr : (extraState.urlKey === urlKey ? extraState.lockedDate : ""),
+        urlKey, date: isDated ? probeDateStr : todayStr, lockedDate: shouldLock ? todayStr : prevLocked,
         rawContent: fetched.content, isYaml: fetched.isYaml, uaUsed: fetched.uaUsed,
         targetUrl: probeUrl, userinfoRaw: fetched.userinfoRaw,
-        lastSuccessTime: nowMs, lastFailedTime: 0, lastRequestTime: nowMs, dataVersion: extraState.dataVersion || 1
+        lastSuccessTime: nowMs, lastFailedTime: 0, lastRequestTime: nowMs
       };
-      extraState = nextState;
+      setExtraMemoryState(urlKey, nextState);
       bumpExtraCacheVersion();
       const persistTask = writeExtraEdgeCache(urlKey, nextState, 604800);
       if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(persistTask); else await persistTask;
@@ -1632,10 +1743,9 @@ async function resolveExtraSubscription({
     if (fetched && fetched.diagnostics && !lastDiag) lastDiag = fetched.diagnostics;
   }
 
-  // 3. 全部探测失败：回退内存或 Edge Cache 历史缓存，否则友好返回含诊断的错误
   const fallback = cachedState || await readExtraEdgeCache(urlKey);
   const failNow = Date.now();
-  if (extraState.urlKey === urlKey) { extraState.lastFailedTime = failNow; extraState.lastRequestTime = failNow; }
+  if (extraStateMap.has(urlKey)) extraStateMap.set(urlKey, { ...extraStateMap.get(urlKey), lastFailedTime: failNow, lastRequestTime: failNow });
   if (fallback && fallback.rawContent) {
     return buildExtraResponse({
       configured: true, rawContent: fallback.rawContent, isYaml: fallback.isYaml,
@@ -1653,42 +1763,40 @@ async function resolveExtraSubscription({
   }, cfg, { lastFailedTime: failNow, lastRequestTime: failNow });
 }
 
-/** 独立订阅每日定时任务 (支持取消定时切换为纯手动模式) */
-async function handleExtraScheduledTask(env = {}, ctx = null) {
+/** 单个独立订阅定时任务 */
+async function handleExtraScheduledTask(env = {}, ctx = null, targetId = "") {
   const savedConfig = await getSavedConfig(env);
-  const cfg = getExtraConfig(env, savedConfig);
-  if (!cfg.url) return { success: true, configured: false, message: "未配置独立订阅源 (EXTRA_SUB_URL)" };
-  if (!cfg.scheduleEnabled) return { success: true, configured: true, skipped: true, manualOnly: true, message: "已取消定时拉取 (仅手动模式)" };
+  const cfg = findExtraConfigById(targetId, env, savedConfig);
+  if (!cfg.url) return { success: true, id: cfg.id, configured: false, message: "未配置独立订阅源 (EXTRA_SUB_URL)" };
+  if (!cfg.scheduleEnabled) return { success: true, id: cfg.id, name: cfg.name, configured: true, skipped: true, manualOnly: true, message: "已取消定时拉取 (仅手动模式)" };
 
-  const bjNow = getBeijingDate();
-  const todayStr = formatDate(bjNow);
+  const bjNow = getBeijingDate(), todayStr = formatDate(bjNow);
   const { hour: targetHour, minute: targetMinute } = parseTimeHm(cfg.scheduleTime);
-  const nowMin = bjNow.getHours() * 60 + bjNow.getMinutes();
-  const targetMin = targetHour * 60 + targetMinute;
+  const nowMin = bjNow.getHours() * 60 + bjNow.getMinutes(), targetMin = targetHour * 60 + targetMinute;
+  if (nowMin < targetMin) return { success: true, id: cfg.id, name: cfg.name, configured: true, skipped: true, scheduleTime: cfg.scheduleTime, message: `未到每日定时时间 (${cfg.scheduleTime})` };
 
-  if (nowMin < targetMin) {
-    return { success: true, configured: true, skipped: true, scheduleTime: cfg.scheduleTime, message: `未到每日定时时间 (${cfg.scheduleTime})` };
-  }
   const urlKey = buildExtraUrlKey(cfg.url, cfg.uaMode, cfg.dateMode);
-  const existing = (extraState.urlKey === urlKey && extraState.lockedDate === todayStr) ? extraState : await readExtraEdgeCache(urlKey);
-  if (existing && existing.lockedDate === todayStr) {
-    return { success: true, configured: true, isToday: true, date: todayStr, message: `今日独立订阅已锁定 [${todayStr}]` };
-  }
+  const existing = extraStateMap.get(urlKey) || await readExtraEdgeCache(urlKey);
+  if (existing && existing.lockedDate === todayStr) return { success: true, id: cfg.id, name: cfg.name, configured: true, isToday: true, date: todayStr, message: `今日独立订阅已锁定 [${todayStr}]` };
 
-  const res = await resolveExtraSubscription({ forceRefresh: true, isCron: true, triggerSource: `每日定时(${cfg.scheduleTime})`, env, ctx });
-  if (!res.isToday && nowMin >= targetMin + 30) {
-    if (!(await isAlreadyNotified(`extra-alert-${urlKey}-${todayStr}`, 86400))) {
-      const alertTask = sendExtraAlertPush({
-        subName: cfg.name, todayStr, fallbackDate: res.sourceDate || "",
-        scheduleTime: cfg.scheduleTime, errorMsg: res.error || "", env, savedConfig
-      });
-      if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(alertTask); else await alertTask;
-    }
+  const res = await resolveExtraSubscription({ requestedId: cfg.id, forceRefresh: true, isCron: true, triggerSource: `每日定时(${cfg.scheduleTime})`, env, ctx });
+  if (!res.isToday && nowMin >= targetMin + 30 && !(await isAlreadyNotified(`extra-alert-${urlKey}-${todayStr}`, 86400))) {
+    const alertTask = sendExtraAlertPush({ subName: cfg.name, todayStr, fallbackDate: res.sourceDate || "", scheduleTime: cfg.scheduleTime, errorMsg: res.error || "", env, savedConfig });
+    if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(alertTask); else await alertTask;
   }
-  return { success: !res.error || Boolean(res.rawContent), configured: true, isToday: res.isToday, date: res.sourceDate, nodeCount: res.nodes.length, message: res.statusMsg };
+  return { success: !res.error || Boolean(res.rawContent), id: cfg.id, name: cfg.name, configured: true, isToday: res.isToday, date: res.sourceDate, nodeCount: res.nodes.length, message: res.statusMsg };
 }
 
-// ==================== 9. 账号密码鉴权模块 ====================
+/** 遍历执行全部已配置的独立订阅定时任务 */
+async function handleAllExtraScheduledTasks(env = {}, ctx = null) {
+  const savedConfig = await getSavedConfig(env);
+  const list = listExtraConfigs(env, savedConfig).filter(it => Boolean(it.url));
+  if (list.length === 0) return { success: true, total: 0, results: [], message: "未配置任何独立订阅源" };
+  const results = await Promise.all(list.map(cfg => handleExtraScheduledTask(env, ctx, cfg.id)));
+  return { success: true, total: results.length, results, message: `已巡检 ${results.length} 个独立订阅源` };
+}
+
+// ==================== 10. 账号密码鉴权模块 ====================
 /**
  * 账号密码与访问鉴权模块
  * 支持环境变量配置：AUTH_USERNAME、AUTH_PASSWORD、AUTH_TOKEN
@@ -1774,9 +1882,9 @@ function buildAuthRequiredResponse() {
   );
 }
 
-// ==================== 10. 独立订阅 UI 渲染模块 ====================
+// ==================== 11. 独立订阅 UI 渲染模块 ====================
 /**
- * 独立定时订阅 Tab 控制台 UI 渲染与前端交互脚本模块
+ * 多独立订阅 Tab 按钮与面板 HTML 渲染模块
  * 遵循 Element Plus 简洁、克制的企业后台风格
  */
 
@@ -1786,15 +1894,12 @@ function escapeHtmlAttr(str = "") {
   return String(str).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-/**
- * 提取单条节点 URI 的可读显示名称
- */
+/** 提取单条节点 URI 的可读显示名称 */
 function extractNodeDisplayName(uri = "") {
   if (!uri || typeof uri !== "string") return "";
   if (uri.startsWith("vmess://")) {
     try {
-      const raw = uri.slice(8).split(/[?#]/)[0].trim();
-      const obj = JSON.parse(fromBase64(raw));
+      const obj = JSON.parse(fromBase64(uri.slice(8).split(/[?#]/)[0].trim()));
       if (obj && obj.ps) return String(obj.ps);
     } catch (e) {}
   }
@@ -1826,10 +1931,21 @@ function buildProtoSummary(nodes = []) {
   return Object.entries(counts).map(([k, v]) => `${k}: ${v}`).join(" · ") || "暂无节点";
 }
 
-/**
- * 渲染独立定时订阅 Tab HTML 内容
- */
-function renderExtraTabHtml(extraView = {}) {
+/** 渲染顶部全部独立订阅 Tab 按钮 */
+function renderExtraTabButtons(extraViews = [], activeTab = "main") {
+  const list = Array.isArray(extraViews) && extraViews.length > 0 ? extraViews : [{ id: "sub-1", name: "HOS WARP", configured: false, nodes: [] }];
+  return list.map(v => {
+    const count = Array.isArray(v.nodes) ? v.nodes.length : 0;
+    const badge = v.configured || count > 0 ? String(count) : "待配置";
+    const active = activeTab === v.id ? " active" : "";
+    return `<button type="button" class="tab-btn${active}" data-tab-id="${escapeHtmlAttr(v.id)}" onclick="switchTab('${escapeHtmlAttr(v.id)}')">${escapeHtmlAttr(v.name || v.id)}<span class="tab-badge">${escapeHtmlAttr(badge)}</span></button>`;
+  }).join("");
+}
+
+/** 渲染独立订阅多 Tab 面板 HTML */
+function renderExtraTabHtml(extraViews = [], activeTab = "main") {
+  const list = Array.isArray(extraViews) && extraViews.length > 0 ? extraViews : [{ id: "sub-1", name: "HOS WARP", configured: false, nodes: [] }];
+  const extraView = list.find(v => v.id === activeTab) || list[0];
   const name = extraView.name || "HOS WARP";
   const urlTemplate = extraView.urlTemplate || "";
   const targetUrl = extraView.targetUrl || "";
@@ -1845,7 +1961,7 @@ function renderExtraTabHtml(extraView = {}) {
   const isTodayLocked = Boolean(extraView.isTodayLocked);
   const sourceDate = extraView.sourceDate || "-";
   const uaUsed = extraView.uaUsed || "-";
-  const statusMsg = extraView.statusMsg || (configured ? "就绪" : "尚未配置独立订阅地址");
+  const statusMsg = extraView.statusMsg || (configured ? "就绪" : "尚未配置订阅地址");
   const errorMsg = extraView.error || "";
   const userinfoText = extraView.userinfo?.summaryText || "上游未返回流量/到期信息";
   const lastReqTime = extraView.lastRequestTimeStr || "-";
@@ -1859,14 +1975,29 @@ function renderExtraTabHtml(extraView = {}) {
   const nodeRowsHtml = nodes.length > 0 ? nodes.map(n => {
     const proto = (n.split("://")[0] || "node").toLowerCase();
     const displayName = extractNodeDisplayName(n);
-    const cls = getProtoTagClass(proto);
-    return `<div class="node-item" data-search="${escapeHtmlAttr((displayName + " " + proto).toLowerCase())}"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:3px;"><div style="font-family:sans-serif;font-weight:600;color:var(--el-text-primary);"><span class="tag ${cls}">${escapeHtmlAttr(proto.toUpperCase())}</span>${escapeHtmlAttr(displayName)}</div><button class="btn btn-default" style="padding:2px 8px;font-size:11px;flex:none;" onclick="copyText(this.dataset.uri)" data-uri="${escapeHtmlAttr(n)}">复制</button></div><div style="color:var(--el-text-secondary);font-size:11px;">${escapeHtmlAttr(n)}</div></div>`;
-  }).join("") : `<div style="padding:24px;text-align:center;color:var(--el-text-secondary);font-size:13px;">${configured ? "暂未解析到节点，请检查源地址或点击上方【测试拉取并预览明细】" : "请先在上方填写订阅地址，点击【测试拉取并预览明细】即可实时查看节点明细"}</div>`;
+    return `<div class="node-item" data-search="${escapeHtmlAttr((displayName + " " + proto).toLowerCase())}"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:3px;"><div style="font-family:sans-serif;font-weight:600;color:var(--el-text-primary);"><span class="tag ${getProtoTagClass(proto)}">${escapeHtmlAttr(proto.toUpperCase())}</span>${escapeHtmlAttr(displayName)}</div><button class="btn btn-default" style="padding:2px 8px;font-size:11px;flex:none;" onclick="copyText(this.dataset.uri)" data-uri="${escapeHtmlAttr(n)}">复制</button></div><div style="color:var(--el-text-secondary);font-size:11px;">${escapeHtmlAttr(n)}</div></div>`;
+  }).join("") : `<div style="padding:24px;text-align:center;color:var(--el-text-secondary);font-size:13px;">${configured ? "暂未解析到节点，请检查源地址或点击【立即手动拉取并预览】" : "请填写订阅链接并点击【立即手动拉取并预览】，拉取后即可切换顶部 Tab 查看各订阅节点"}</div>`;
 
   return `
+    <div class="card" style="padding:12px 18px;margin-bottom:16px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+        <div style="font-size:13px;color:var(--el-text-regular);">多订阅管理：共 <strong id="extraTotalSubsVal">${list.length}</strong> 个独立订阅 Tab（点击顶部 Tab 即时切换查看对应节点明细）</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary" style="padding:6px 12px;font-size:12px;" onclick="addExtraTab()">+ 添加订阅</button>
+          <button type="button" class="btn btn-default" style="padding:6px 12px;font-size:12px;" onclick="toggleBatchImport()">批量导入多条链接</button>
+          <button type="button" class="btn btn-default" style="padding:6px 12px;font-size:12px;" onclick="fetchAllExtraTabs()">一键拉取全部订阅</button>
+        </div>
+      </div>
+      <div id="batchImportBox" style="display:none;margin-top:12px;padding-top:12px;border-top:1px solid var(--el-border-light);">
+        <div class="meta-label">每行一条订阅链接，支持 <code>名称|https://...</code> 或纯 <code>https://...</code>（自动生成独立 Tab 并依次拉取）：</div>
+        <textarea id="batchImportInput" rows="4" class="input-control" style="width:100%;font-family:monospace;margin:6px 0 8px;" placeholder="HOS WARP|https://example.com/sub?token=xxx&#10;备用机场|https://example2.com/clash.yaml"></textarea>
+        <div style="display:flex;gap:8px;"><button type="button" class="btn btn-primary" style="padding:6px 14px;font-size:12px;" onclick="runBatchImport()">导入并立即拉取</button><button type="button" class="btn btn-default" style="padding:6px 14px;font-size:12px;" onclick="toggleBatchImport()">收起</button></div>
+      </div>
+    </div>
+
     <div class="card">
-      <div class="card-title">独立订阅运行状态与流量概览</div>
-      ${errorMsg ? `<div id="extraErrorBox" style="background:#fef0f0;border:1px solid #fde2e2;color:#f56c6c;padding:8px 12px;border-radius:4px;font-size:12px;margin-bottom:12px;">拉取提示：${escapeHtmlAttr(errorMsg)}</div>` : `<div id="extraErrorBox" style="display:none;background:#fef0f0;border:1px solid #fde2e2;color:#f56c6c;padding:8px 12px;border-radius:4px;font-size:12px;margin-bottom:12px;"></div>`}
+      <div class="card-title" id="extraPanelTitle">当前订阅状态：${escapeHtmlAttr(name)}</div>
+      <div id="extraErrorBox" style="${errorMsg ? "" : "display:none;"}background:#fef0f0;border:1px solid #fde2e2;color:#f56c6c;padding:8px 12px;border-radius:4px;font-size:12px;margin-bottom:12px;">${errorMsg ? `拉取提示：${escapeHtmlAttr(errorMsg)}` : ""}</div>
       <div class="meta-grid">
         <div class="meta-item"><div class="meta-label">已解析节点</div><div class="meta-value" id="extraNodeCountVal" style="color:var(--el-color-success);">${nodes.length} 个</div></div>
         <div class="meta-item"><div class="meta-label">数据日期与状态</div><div class="meta-value" id="extraDateVal">${escapeHtmlAttr(sourceDate)} (${isTodayLocked ? "今日已锁定" : (isToday ? "今日已获取" : (configured ? "回退/待拉取" : "未配置"))})</div></div>
@@ -1881,9 +2012,9 @@ function renderExtraTabHtml(extraView = {}) {
     </div>
 
     <div class="card">
-      <div class="card-title">新订阅源拉取配置 (Mihomo / Clash Meta & 小火箭)</div>
+      <div class="card-title">订阅源拉取配置 (Mihomo / Clash Meta & 小火箭)</div>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-bottom:12px;">
-        <div><div class="meta-label">订阅名称 (用于通知与区分)：</div><input type="text" class="input-control" id="extraNameInput" value="${escapeHtmlAttr(name)}" style="width:100%;"></div>
+        <div><div class="meta-label">订阅名称 (同步显示在顶部 Tab 与通知)：</div><input type="text" class="input-control" id="extraNameInput" value="${escapeHtmlAttr(name)}" style="width:100%;"></div>
         <div><div class="meta-label">每日定时拉取时间 (北京时间)：</div><input type="time" class="input-control" id="extraTimeInput" value="${escapeHtmlAttr(scheduleTime)}" style="width:100%;${scheduleEnabled ? "" : "opacity:0.55;"}" ${scheduleEnabled ? "" : "disabled"}></div>
       </div>
       <div style="margin-bottom:10px;font-size:13px;">
@@ -1911,73 +2042,204 @@ function renderExtraTabHtml(extraView = {}) {
         <div><div class="meta-label">普通节点前缀 (可选，默认留空保留原名)：</div><input type="text" class="input-control" id="extraPrefixInput" value="${escapeHtmlAttr(prefix)}" placeholder="留空则完全保持原始名称" style="width:100%;"></div>
       </div>
       <div style="background:#f0f9eb;border:1px solid #e1f3d8;border-radius:4px;padding:8px 12px;font-size:12px;color:#67c23a;margin-bottom:12px;line-height:1.5;">
-        <strong>免 KV & 复用 Bark：</strong>后台配置 <code>EXTRA_SUB_URL</code>；设置 <code>EXTRA_SCHEDULE_ENABLED=0</code> 可取消后台定时拉取（纯手动模式）。通知自动复用现有 Bark 配置！
+        <strong>多订阅免 KV & 复用 Bark：</strong>后台多订阅可配置 <code>EXTRA_SUB_URL</code> / <code>EXTRA_SUB_URL_2..10</code> 或 <code>EXTRA_SUBS_JSON</code>；网页添加的订阅自动缓存在浏览器本地并可切换 Tab 查看！
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="btn btn-primary" onclick="testExtraSub()">立即手动拉取并预览</button>
-        <button class="btn btn-default" onclick="saveExtraLocalConfig()">保存本地配置</button>
-        <button class="btn btn-default" onclick="applyExtraToUrl()">应用参数到当前网址</button>
+        <button type="button" class="btn btn-primary" onclick="testExtraSub()">立即手动拉取并预览</button>
+        <button type="button" class="btn btn-default" onclick="saveExtraLocalConfig()">保存当前订阅</button>
+        <button type="button" class="btn btn-default" onclick="applyExtraToUrl()">应用参数到当前网址</button>
+        <button type="button" class="btn btn-default" id="extraDeleteBtn" style="${extraView.fromEnv ? "display:none;" : "color:#f56c6c;border-color:#fbc4c4;"}" onclick="removeCurrentExtraTab()">删除此订阅</button>
       </div>
     </div>
 
     <div class="card">
-      <div class="card-title">独立订阅专属客户端链接</div>
-      <div style="margin-bottom:10px;"><div class="meta-label">1. Mihomo / Clash Meta / 小火箭 原样 YAML 订阅 (完整保留 WireGuard/AmneziaWG & MASQUE 参数)：</div><div class="input-group"><input type="text" class="input-control" readonly id="extraClashUrlInput" value="${escapeHtmlAttr(clashUrl)}"><button class="btn btn-primary" onclick="copyText(document.getElementById('extraClashUrlInput').value)">复制 Mihomo</button></div></div>
-      <div style="margin-bottom:10px;"><div class="meta-label">2. 小火箭 Shadowrocket Base64 订阅：</div><div class="input-group"><input type="text" class="input-control" readonly id="extraB64UrlInput" value="${escapeHtmlAttr(b64Url)}"><button class="btn btn-default" onclick="copyText(document.getElementById('extraB64UrlInput').value)">复制 Base64</button></div></div>
-      <div style="margin-bottom:10px;"><div class="meta-label">3. 通用明文节点订阅：</div><div class="input-group"><input type="text" class="input-control" readonly id="extraPlainUrlInput" value="${escapeHtmlAttr(subUrl)}"><button class="btn btn-default" onclick="copyText(document.getElementById('extraPlainUrlInput').value)">复制明文</button></div></div>
-      <button class="btn btn-default" onclick="copyExtraNodes()">一键复制全部 ${nodes.length} 个独立订阅节点</button>
+      <div class="card-title">当前订阅专属客户端链接</div>
+      <div style="margin-bottom:10px;"><div class="meta-label">1. Mihomo / Clash Meta / 小火箭 原样 YAML 订阅 (完整保留 WireGuard/AmneziaWG & MASQUE 参数)：</div><div class="input-group"><input type="text" class="input-control" readonly id="extraClashUrlInput" value="${escapeHtmlAttr(clashUrl)}"><button type="button" class="btn btn-primary" onclick="copyText(document.getElementById('extraClashUrlInput').value)">复制 Mihomo</button></div></div>
+      <div style="margin-bottom:10px;"><div class="meta-label">2. 小火箭 Shadowrocket Base64 订阅：</div><div class="input-group"><input type="text" class="input-control" readonly id="extraB64UrlInput" value="${escapeHtmlAttr(b64Url)}"><button type="button" class="btn btn-default" onclick="copyText(document.getElementById('extraB64UrlInput').value)">复制 Base64</button></div></div>
+      <div style="margin-bottom:10px;"><div class="meta-label">3. 通用明文节点订阅：</div><div class="input-group"><input type="text" class="input-control" readonly id="extraPlainUrlInput" value="${escapeHtmlAttr(subUrl)}"><button type="button" class="btn btn-default" onclick="copyText(document.getElementById('extraPlainUrlInput').value)">复制明文</button></div></div>
+      <button type="button" class="btn btn-default" id="extraCopyAllBtn" onclick="copyExtraNodes()">一键复制全部 ${nodes.length} 个当前订阅节点</button>
     </div>
 
     <div class="card">
       <div class="card-title" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-        <span>独立节点明细预览 (<span id="extraListCount">${nodes.length}</span>)</span>
+        <span>节点明细预览 (<span id="extraListCount">${nodes.length}</span>)</span>
         <span id="extraProtoSummary" style="font-size:12px;font-weight:400;color:var(--el-text-secondary);">${escapeHtmlAttr(protoSummary)}</span>
       </div>
-      <div style="margin-bottom:10px;"><input type="text" class="input-control" id="extraNodeFilter" placeholder="输入关键词或协议筛选节点（如 台湾 / vless / hy2）" oninput="filterExtraNodes()" style="width:100%;"></div>
+      <div style="margin-bottom:10px;"><input type="text" class="input-control" id="extraNodeFilter" placeholder="输入关键词或协议筛选节点（如 台湾 / masque / wireguard / vless）" oninput="filterExtraNodes()" style="width:100%;"></div>
       <div class="node-list" id="extraNodeList">${nodeRowsHtml}</div>
     </div>
   `;
 }
 
+// ==================== 12. 独立订阅交互脚本模块 ====================
 /**
- * 渲染独立订阅 Tab 的前端交互 JS（嵌入控制台 <script> 标签）
+ * 多独立订阅 Tab 前端交互脚本生成模块
+ * 负责多订阅本地持久化 (pf_extra_subs)、动态 Tab 切换、批量导入、独立拉取预览与节点明细渲染
  */
-function renderExtraTabScript() {
+
+function renderExtraTabScript(extraViews = [], activeTab = "main") {
+  const safeJson = JSON.stringify(Array.isArray(extraViews) ? extraViews : []).replace(/</g, "\\u003c");
+  const safeActive = JSON.stringify(String(activeTab || "main")).replace(/</g, "\\u003c");
   return `
-    let extraNodesCache = [];
+    const serverExtraSubs = ${safeJson};
+    let activeTabId = ${safeActive};
+    let activeExtraId = (activeTabId !== "main" && serverExtraSubs.some(s => s.id === activeTabId)) ? activeTabId : (serverExtraSubs[0]?.id || "sub-1");
+    let extraSubs = [];
     let extraLeftSec = Number(document.getElementById("extraCountdownBox")?.dataset?.sec || 0);
     let extraSchedOn = document.getElementById("extraCountdownBox")?.dataset?.enabled !== "0";
+
+    const escHtml = (s) => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    const protoCls = (p) => ({ vmess: "tag-vmess", ss: "tag-ss", ssr: "tag-ss", wg: "tag-ss", wireguard: "tag-ss", amneziawg: "tag-ss", awg: "tag-ss", warp: "tag-ss", anytls: "tag-anytls", vless: "tag-vless", masque: "tag-vless", masq: "tag-vless", hysteria2: "tag-hy2", hy2: "tag-hy2", trojan: "tag-trojan", tuic: "tag-tuic" })[p] || "tag-other";
+
+    function loadExtraSubsStore() {
+      let localList = [];
+      try { localList = JSON.parse(localStorage.getItem("pf_extra_subs") || "[]"); } catch (e) { localList = []; }
+      if (!Array.isArray(localList)) localList = [];
+      try {
+        const legacy = JSON.parse(localStorage.getItem("pf_extra") || "null");
+        if (legacy && legacy.url && !localList.length) {
+          localList.push({ id: "sub-1", name: legacy.name || "HOS WARP", urlTemplate: legacy.url, scheduleEnabled: legacy.scheduleEnabled !== false, scheduleTime: legacy.scheduleTime || "21:30", dateMode: legacy.dateMode || "auto", uaMode: legacy.uaMode || "auto", firstName: legacy.firstName || "", prefix: legacy.prefix || "", nodes: [], nodeDetails: [] });
+        }
+      } catch (e) {}
+      const merged = serverExtraSubs.map(sv => {
+        const hit = localList.find(it => it.id === sv.id);
+        if (!hit) return { ...sv };
+        return {
+          ...sv,
+          urlTemplate: sv.urlTemplate || hit.urlTemplate || hit.url || "",
+          name: sv.fromEnv ? (sv.name || hit.name) : (hit.name || sv.name),
+          nodes: (sv.nodes && sv.nodes.length) ? sv.nodes : (hit.nodes || []),
+          nodeDetails: (sv.nodeDetails && sv.nodeDetails.length) ? sv.nodeDetails : (hit.nodeDetails || []),
+          sourceDate: sv.sourceDate || hit.sourceDate || "",
+          uaUsed: sv.uaUsed || hit.uaUsed || "",
+          targetUrl: sv.targetUrl || hit.targetUrl || "",
+          userinfo: sv.userinfo || hit.userinfo || null
+        };
+      });
+      localList.forEach(it => {
+        if (it && it.id && !merged.some(m => m.id === it.id)) merged.push({ ...it, fromEnv: false });
+      });
+      if (!merged.length) merged.push({ id: "sub-1", name: "HOS WARP", urlTemplate: "", uaMode: "auto", dateMode: "auto", scheduleEnabled: true, scheduleTime: "21:30", firstName: "", prefix: "", nodes: [], nodeDetails: [], fromEnv: false });
+      extraSubs = merged;
+      if (!extraSubs.some(s => s.id === activeExtraId)) activeExtraId = extraSubs[0].id;
+    }
+
+    function persistExtraSubs() {
+      const compact = extraSubs.map(s => ({
+        id: s.id, name: s.name, urlTemplate: s.urlTemplate || s.url || "", uaMode: s.uaMode || "auto",
+        dateMode: s.dateMode || "auto", scheduleEnabled: s.scheduleEnabled !== false, scheduleTime: s.scheduleTime || "21:30",
+        firstName: s.firstName || "", prefix: s.prefix || "", sourceDate: s.sourceDate || "",
+        uaUsed: s.uaUsed || "", targetUrl: s.targetUrl || "", userinfo: s.userinfo || null,
+        statusMsg: s.statusMsg || "", error: s.error || "", configured: Boolean(s.configured || s.urlTemplate || (s.nodes && s.nodes.length)),
+        isToday: Boolean(s.isToday), isTodayLocked: Boolean(s.isTodayLocked),
+        lastRequestTimeStr: s.lastRequestTimeStr || "-", nextRequestTimeStr: s.nextRequestTimeStr || "-",
+        countdownSeconds: Number(s.countdownSeconds || 0), fromEnv: Boolean(s.fromEnv),
+        nodes: (s.nodes || []).slice(0, 500), nodeDetails: (s.nodeDetails || []).slice(0, 500)
+      }));
+      try { localStorage.setItem("pf_extra_subs", JSON.stringify(compact)); } catch (e) {
+        try { localStorage.setItem("pf_extra_subs", JSON.stringify(compact.map(x => ({ ...x, nodes: [], nodeDetails: [] })))); } catch (err) {}
+      }
+    }
+
+    function buildClientUrlsForSub(s) {
+      const origin = window.location.origin, cur = new URL(window.location.href), q = new URLSearchParams();
+      if (cur.searchParams.get("token")) q.set("token", cur.searchParams.get("token"));
+      const rawUrl = s.urlTemplate || s.url || "";
+      if (!s.fromEnv && rawUrl) q.set("extra_url", rawUrl); if (!s.fromEnv && s.name) q.set("extra_name", s.name);
+      if (s.uaMode && s.uaMode !== "auto") q.set("extra_ua", s.uaMode); if (s.dateMode && s.dateMode !== "auto") q.set("extra_mode", s.dateMode);
+      if (s.scheduleTime && s.scheduleTime !== "21:30") q.set("extra_time", s.scheduleTime); if (s.scheduleEnabled === false) q.set("extra_schedule", "0");
+      if (s.firstName) q.set("first_name", s.firstName); if (s.prefix) q.set("prefix", s.prefix);
+      const basePath = s.id ? "/extra/" + encodeURIComponent(s.id) : "/extra";
+      const qs = q.toString() ? "?" + q.toString() : "", qB = new URLSearchParams(q); qB.set("b64", "1");
+      return { clashUrl: origin + basePath + "/clash" + qs, b64Url: origin + basePath + "/sub?" + qB.toString(), subUrl: origin + basePath + "/sub" + qs };
+    }
+    function renderExtraTabBar() {
+      const holder = document.getElementById("extraTabBtns");
+      if (holder) holder.innerHTML = extraSubs.map(s => {
+        const cnt = (s.nodes || []).length, badge = (s.configured || cnt > 0 || s.urlTemplate) ? String(cnt) : "待配置";
+        return '<button type="button" class="' + (activeTabId === s.id ? "tab-btn active" : "tab-btn") + '" data-tab-id="' + escHtml(s.id) + '" onclick="switchTab(this.dataset.tabId)">' + escHtml(s.name || s.id) + '<span class="tab-badge">' + escHtml(badge) + '</span></button>';
+      }).join("");
+      const totalEl = document.getElementById("extraTotalSubsVal"); if (totalEl) totalEl.innerText = String(extraSubs.length);
+    }
     function toggleExtraSchedule() {
       extraSchedOn = document.querySelector('input[name="extraSchedule"]:checked')?.value !== "0";
-      const tEl = document.getElementById("extraTimeInput");
-      if (tEl) { tEl.disabled = !extraSchedOn; tEl.style.opacity = extraSchedOn ? "1" : "0.55"; }
-      const lEl = document.getElementById("extraNextLabel");
-      if (lEl) lEl.innerText = extraSchedOn ? "下次定时 (" + (tEl?.value || "21:30") + ")" : "下次定时 (已关闭)";
+      const tEl = document.getElementById("extraTimeInput"); if (tEl) { tEl.disabled = !extraSchedOn; tEl.style.opacity = extraSchedOn ? "1" : "0.55"; }
+      const lEl = document.getElementById("extraNextLabel"); if (lEl) lEl.innerText = extraSchedOn ? "下次定时 (" + (tEl?.value || "21:30") + ")" : "下次定时 (已关闭)";
       updateExtraCountdown();
     }
-    function switchTab(tab) {
-      const isExtra = tab === "extra";
-      document.getElementById("tabPanelMain").style.display = isExtra ? "none" : "block";
-      document.getElementById("tabPanelExtra").style.display = isExtra ? "block" : "none";
-      document.getElementById("tabBtnMain").className = isExtra ? "tab-btn" : "tab-btn active";
-      document.getElementById("tabBtnExtra").className = isExtra ? "tab-btn active" : "tab-btn";
-      const u = new URL(window.location.href);
-      if (isExtra) u.searchParams.set("tab", "extra"); else u.searchParams.delete("tab");
-      window.history.replaceState({}, "", u.toString());
-    }
     function updateExtraCountdown() {
-      const el = document.getElementById("extraCountdownBox");
-      if (!el) return;
+      const el = document.getElementById("extraCountdownBox"); if (!el) return;
       if (!extraSchedOn) { el.innerText = "仅手动拉取"; return; }
       if (extraLeftSec <= 0) { el.innerText = "待定时触发"; return; }
       const h = Math.floor(extraLeftSec / 3600), m = Math.floor((extraLeftSec % 3600) / 60), s = extraLeftSec % 60;
-      el.innerText = (h > 0 ? h + "小时" : "") + String(m).padStart(2, "0") + "分" + String(s).padStart(2, "0") + "秒";
-      extraLeftSec--;
+      el.innerText = (h > 0 ? h + "小时" : "") + String(m).padStart(2, "0") + "分" + String(s).padStart(2, "0") + "秒"; extraLeftSec--;
     }
-    updateExtraCountdown(); setInterval(updateExtraCountdown, 1000);
-    const escHtml = (s) => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+    function renderExtraNodesDom(details, nodes) {
+      const list = Array.isArray(nodes) ? nodes : [];
+      const items = (details && details.length) ? details : list.map(uri => ({ proto: (uri.split("://")[0] || "node").toLowerCase(), name: uri.includes("#") ? decodeURIComponent(uri.split("#")[1] || "") : uri.slice(0, 48), uri }));
+      document.getElementById("extraNodeCountVal").innerText = list.length + " 个";
+      document.getElementById("extraListCount").innerText = String(list.length);
+      const copyBtn = document.getElementById("extraCopyAllBtn");
+      if (copyBtn) copyBtn.innerText = "一键复制全部 " + list.length + " 个当前订阅节点";
+      const cnt = {};
+      items.forEach(it => { const k = (it.proto || "other").toUpperCase(); cnt[k] = (cnt[k] || 0) + 1; });
+      document.getElementById("extraProtoSummary").innerText = Object.entries(cnt).map(([k, v]) => k + ": " + v).join(" · ") || "暂无节点";
+      const box = document.getElementById("extraNodeList");
+      if (!items.length) { box.innerHTML = '<div style="padding:24px;text-align:center;color:var(--el-text-secondary);font-size:13px;">暂未拉取到节点，请填写链接并点击【立即手动拉取并预览】</div>'; return; }
+      box.innerHTML = items.map(it => {
+        const p = (it.proto || "node").toLowerCase();
+        return '<div class="node-item" data-search="' + escHtml(((it.name || "") + " " + p).toLowerCase()) + '"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:3px;"><div style="font-family:sans-serif;font-weight:600;color:var(--el-text-primary);"><span class="tag ' + protoCls(p) + '">' + escHtml(p.toUpperCase()) + '</span>' + escHtml(it.name) + '</div><button type="button" class="btn btn-default" style="padding:2px 8px;font-size:11px;flex:none;" onclick="copyText(this.dataset.uri)" data-uri="' + escHtml(it.uri) + '">复制</button></div><div style="color:var(--el-text-secondary);font-size:11px;">' + escHtml(it.uri) + '</div></div>';
+      }).join("");
+      filterExtraNodes();
+    }
+
+    function renderActiveExtraPanel() {
+      const s = extraSubs.find(it => it.id === activeExtraId) || extraSubs[0];
+      if (!s) return;
+      document.getElementById("extraPanelTitle").innerText = "当前订阅状态：" + (s.name || s.id);
+      const errEl = document.getElementById("extraErrorBox");
+      if (s.error) { errEl.style.display = "block"; errEl.innerText = "拉取提示：" + s.error; } else { errEl.style.display = "none"; }
+      document.getElementById("extraDateVal").innerText = (s.sourceDate || "-") + (s.isTodayLocked ? " (今日已锁定)" : (s.scheduleEnabled === false ? " (手动模式)" : (s.isToday ? " (今日已获取)" : (s.configured ? " (回退/待拉取)" : " (未配置)"))));
+      document.getElementById("extraUaVal").innerText = s.uaUsed || "-";
+      document.getElementById("extraStatusMsgVal").innerText = s.statusMsg || (s.configured ? "就绪" : "尚未配置订阅地址");
+      document.getElementById("extraTargetUrlVal").innerText = s.targetUrl || "-";
+      document.getElementById("extraUserinfoVal").innerText = s.userinfo?.summaryText || "上游未返回流量/到期信息";
+      document.getElementById("extraLastReqVal").innerText = s.lastRequestTimeStr || "-";
+      document.getElementById("extraNextReqVal").innerText = s.scheduleEnabled === false ? "已取消定时 (手动模式)" : (s.nextRequestTimeStr || "-");
+      document.getElementById("extraNameInput").value = s.name || "";
+      document.getElementById("extraUrlInput").value = s.urlTemplate || s.url || "";
+      document.getElementById("extraTimeInput").value = s.scheduleTime || "21:30";
+      document.getElementById("extraFirstNameInput").value = s.firstName || "";
+      document.getElementById("extraPrefixInput").value = s.prefix || "";
+      const sd = document.querySelector('input[name="extraSchedule"][value="' + (s.scheduleEnabled === false ? "0" : "1") + '"]'); if (sd) sd.checked = true;
+      const dm = document.querySelector('input[name="extraDateMode"][value="' + (s.dateMode === "fixed" ? "fixed" : "auto") + '"]'); if (dm) dm.checked = true;
+      const um = document.querySelector('input[name="extraUaMode"][value="' + (["mihomo", "shadowrocket"].includes(s.uaMode) ? s.uaMode : "auto") + '"]'); if (um) um.checked = true;
+      extraSchedOn = s.scheduleEnabled !== false; extraLeftSec = Number(s.countdownSeconds || 0); toggleExtraSchedule();
+      const delBtn = document.getElementById("extraDeleteBtn"); if (delBtn) delBtn.style.display = s.fromEnv ? "none" : "inline-block";
+      const urls = buildClientUrlsForSub(s);
+      document.getElementById("extraClashUrlInput").value = s.clashUrl || urls.clashUrl;
+      document.getElementById("extraB64UrlInput").value = s.b64Url || urls.b64Url;
+      document.getElementById("extraPlainUrlInput").value = s.subUrl || urls.subUrl;
+      renderExtraNodesDom(s.nodeDetails || [], s.nodes || []);
+    }
+
+    function switchTab(tabId) {
+      const target = tabId === "extra" ? (extraSubs[0]?.id || "sub-1") : (tabId || "main");
+      activeTabId = target;
+      const isMain = target === "main";
+      document.getElementById("tabPanelMain").style.display = isMain ? "block" : "none";
+      document.getElementById("tabPanelExtra").style.display = isMain ? "none" : "block";
+      document.getElementById("tabBtnMain").className = isMain ? "tab-btn active" : "tab-btn";
+      if (!isMain) { activeExtraId = target; renderActiveExtraPanel(); }
+      renderExtraTabBar();
+      const u = new URL(window.location.href);
+      if (isMain) u.searchParams.delete("tab"); else u.searchParams.set("tab", target);
+      window.history.replaceState({}, "", u.toString());
+    }
+
     const getExtraForm = () => ({
-      name: document.getElementById("extraNameInput").value.trim(),
+      name: document.getElementById("extraNameInput").value.trim() || "独立订阅",
       url: document.getElementById("extraUrlInput").value.trim(),
       scheduleEnabled: document.querySelector('input[name="extraSchedule"]:checked')?.value !== "0",
       scheduleTime: document.getElementById("extraTimeInput").value.trim() || "21:30",
@@ -1986,97 +2248,125 @@ function renderExtraTabScript() {
       firstName: document.getElementById("extraFirstNameInput").value.trim(),
       prefix: document.getElementById("extraPrefixInput").value
     });
-    function protoCls(p) {
-      return ({ vmess: "tag-vmess", ss: "tag-ss", ssr: "tag-ss", wg: "tag-ss", wireguard: "tag-ss", amneziawg: "tag-ss", awg: "tag-ss", warp: "tag-ss", anytls: "tag-anytls", vless: "tag-vless", masque: "tag-vless", masq: "tag-vless", hysteria2: "tag-hy2", hy2: "tag-hy2", trojan: "tag-trojan", tuic: "tag-tuic" })[p] || "tag-other";
-    }
-    function renderExtraNodesDom(details, nodes) {
-      extraNodesCache = nodes || [];
-      document.getElementById("extraNodeCountVal").innerText = extraNodesCache.length + " 个";
-      document.getElementById("extraListCount").innerText = String(extraNodesCache.length);
-      const cnt = {};
-      (details || []).forEach(it => { const k = (it.proto || "other").toUpperCase(); cnt[k] = (cnt[k] || 0) + 1; });
-      document.getElementById("extraProtoSummary").innerText = Object.entries(cnt).map(([k, v]) => k + ": " + v).join(" · ") || "暂无节点";
-      const box = document.getElementById("extraNodeList");
-      if (!details || !details.length) { box.innerHTML = '<div style="padding:24px;text-align:center;color:var(--el-text-secondary);font-size:13px;">未解析到节点，请检查订阅链接</div>'; return; }
-      box.innerHTML = details.map(it => {
-        const p = (it.proto || "node").toLowerCase();
-        return '<div class="node-item" data-search="' + escHtml(((it.name || "") + " " + p).toLowerCase()) + '"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:3px;"><div style="font-family:sans-serif;font-weight:600;color:var(--el-text-primary);"><span class="tag ' + protoCls(p) + '">' + escHtml(p.toUpperCase()) + '</span>' + escHtml(it.name) + '</div><button class="btn btn-default" style="padding:2px 8px;font-size:11px;flex:none;" onclick="copyText(this.dataset.uri)" data-uri="' + escHtml(it.uri) + '">复制</button></div><div style="color:var(--el-text-secondary);font-size:11px;">' + escHtml(it.uri) + '</div></div>';
-      }).join("");
-      filterExtraNodes();
-    }
-    function refreshExtraClientUrls(f) {
-      const origin = window.location.origin, cur = new URL(window.location.href), q = new URLSearchParams();
-      if (cur.searchParams.get("token")) q.set("token", cur.searchParams.get("token"));
-      if (f.url) q.set("extra_url", f.url); if (f.name) q.set("extra_name", f.name);
-      if (f.uaMode) q.set("extra_ua", f.uaMode); if (f.dateMode) q.set("extra_mode", f.dateMode);
-      if (f.scheduleTime) q.set("extra_time", f.scheduleTime); q.set("extra_schedule", f.scheduleEnabled ? "1" : "0");
-      if (f.firstName) q.set("first_name", f.firstName); if (f.prefix) q.set("prefix", f.prefix);
-      const qs = q.toString() ? "?" + q.toString() : "", qB = new URLSearchParams(q); qB.set("b64", "1");
-      document.getElementById("extraClashUrlInput").value = origin + "/extra/clash" + qs;
-      document.getElementById("extraB64UrlInput").value = origin + "/extra/sub?" + qB.toString();
-      document.getElementById("extraPlainUrlInput").value = origin + "/extra/sub" + qs;
-    }
-    async function testExtraSub() {
+
+    function saveExtraLocalConfig() {
+      const s = extraSubs.find(it => it.id === activeExtraId); if (!s) return;
       const f = getExtraForm();
-      showToast(f.url ? "正在手动拉取并解析节点..." : "正在使用 CF 环境变量拉取节点...");
+      Object.assign(s, { name: f.name, urlTemplate: f.url, scheduleEnabled: f.scheduleEnabled, scheduleTime: f.scheduleTime, dateMode: f.dateMode, uaMode: f.uaMode, firstName: f.firstName, prefix: f.prefix, configured: Boolean(f.url || s.fromEnv) });
+      persistExtraSubs(); renderExtraTabBar(); renderActiveExtraPanel(); showToast("✓ 已保存订阅【" + s.name + "】至本地浏览器");
+    }
+    function addExtraTab() {
+      const id = "local-" + Date.now();
+      extraSubs.push({ id, name: "新订阅 " + (extraSubs.length + 1), urlTemplate: "", uaMode: "auto", dateMode: "auto", scheduleEnabled: false, scheduleTime: "21:30", firstName: "", prefix: "", nodes: [], nodeDetails: [], configured: false, fromEnv: false });
+      persistExtraSubs(); switchTab(id); setTimeout(() => document.getElementById("extraUrlInput")?.focus(), 50);
+    }
+    function removeCurrentExtraTab() {
+      const s = extraSubs.find(it => it.id === activeExtraId); if (!s || s.fromEnv) return;
+      if (!confirm("确定删除本地订阅【" + (s.name || s.id) + "】吗？")) return;
+      extraSubs = extraSubs.filter(it => it.id !== s.id);
+      if (!extraSubs.length) extraSubs.push({ id: "sub-1", name: "HOS WARP", urlTemplate: "", uaMode: "auto", dateMode: "auto", scheduleEnabled: true, scheduleTime: "21:30", firstName: "", prefix: "", nodes: [], nodeDetails: [], fromEnv: false });
+      persistExtraSubs(); switchTab(extraSubs[0].id); showToast("已删除该订阅");
+    }
+
+    async function fetchExtraTabById(id, silent = false) {
+      const s = extraSubs.find(it => it.id === id); if (!s) return false;
+      if (!silent) showToast("正在拉取【" + (s.name || s.id) + "】...");
       try {
         const u = new URL("/api/extra-preview", window.location.href);
         new URL(window.location.href).searchParams.forEach((v, k) => u.searchParams.set(k, v));
-        const res = await fetch(u.toString(), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...f, forceRefresh: true }) });
+        const res = await fetch(u.toString(), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: s.id, name: s.name, url: s.urlTemplate || s.url || "", scheduleEnabled: s.scheduleEnabled !== false, scheduleTime: s.scheduleTime || "21:30", dateMode: s.dateMode || "auto", uaMode: s.uaMode || "auto", firstName: s.firstName || "", prefix: s.prefix || "", forceRefresh: true }) });
         const d = await res.json();
-        const errEl = document.getElementById("extraErrorBox");
-        if (d.error) { errEl.style.display = "block"; errEl.innerText = "拉取提示：" + d.error; } else { errEl.style.display = "none"; }
-        document.getElementById("extraDateVal").innerText = (d.sourceDate || "-") + (d.isTodayLocked ? " (今日已锁定)" : (!d.scheduleEnabled ? " (手动模式)" : (d.isToday ? " (今日已获取)" : " (回退中)")));
-        document.getElementById("extraUaVal").innerText = d.uaUsed || "-";
-        document.getElementById("extraStatusMsgVal").innerText = d.statusMsg || "-";
-        document.getElementById("extraTargetUrlVal").innerText = d.targetUrl || "-";
-        document.getElementById("extraUserinfoVal").innerText = d.userinfo?.summaryText || "上游未返回流量/到期信息";
-        extraSchedOn = d.scheduleEnabled !== false;
-        if (d.timing) { document.getElementById("extraLastReqVal").innerText = d.timing.lastRequestTimeStr || "-"; document.getElementById("extraNextReqVal").innerText = d.timing.nextRequestTimeStr || "-"; extraLeftSec = Number(d.timing.countdownSeconds || 0); updateExtraCountdown(); }
-        renderExtraNodesDom(d.nodeDetails || [], d.nodes || []);
-        refreshExtraClientUrls(f);
-        if (d.success) showToast("✓ 拉取成功，共解析 " + (d.nodes?.length || 0) + " 个节点");
-      } catch (e) { alert("测试请求异常: " + e.message); }
+        const urls = buildClientUrlsForSub(s);
+        Object.assign(s, {
+          configured: Boolean(d.configured), name: d.name || s.name, sourceDate: d.sourceDate || "", isToday: Boolean(d.isToday), isTodayLocked: Boolean(d.isTodayLocked),
+          uaUsed: d.uaUsed || "", targetUrl: d.targetUrl || "", userinfo: d.userinfo || null, statusMsg: d.statusMsg || "", error: d.error || "",
+          scheduleEnabled: d.scheduleEnabled !== false, lastRequestTimeStr: d.timing?.lastRequestTimeStr || "-", nextRequestTimeStr: d.timing?.nextRequestTimeStr || "-",
+          countdownSeconds: Number(d.timing?.countdownSeconds || 0), nodes: d.nodes || [], nodeDetails: d.nodeDetails || [],
+          clashUrl: urls.clashUrl, b64Url: urls.b64Url, subUrl: urls.subUrl
+        });
+        persistExtraSubs(); renderExtraTabBar(); if (activeTabId === s.id) renderActiveExtraPanel();
+        if (!silent) showToast(d.success ? "✓ 【" + s.name + "】已解析 " + (d.nodes?.length || 0) + " 个节点" : "⚠ 拉取失败，请查看红色诊断信息");
+        return Boolean(d.success);
+      } catch (e) {
+        s.error = "网络异常: " + e.message; persistExtraSubs(); if (activeTabId === s.id) renderActiveExtraPanel();
+        return false;
+      }
     }
-    function saveExtraLocalConfig() {
+
+    async function testExtraSub() {
+      const s = extraSubs.find(it => it.id === activeExtraId); if (!s) return;
       const f = getExtraForm();
-      try { localStorage.setItem("pf_extra", JSON.stringify(f)); showToast("✓ 已保存至本地浏览器 (后台变量请在 CF 设置)"); } catch (e) { alert("保存失败: " + e.message); }
+      Object.assign(s, { name: f.name, urlTemplate: f.url, scheduleEnabled: f.scheduleEnabled, scheduleTime: f.scheduleTime, dateMode: f.dateMode, uaMode: f.uaMode, firstName: f.firstName, prefix: f.prefix });
+      persistExtraSubs(); await fetchExtraTabById(s.id, false);
     }
+
+    async function fetchAllExtraTabs() {
+      const targets = extraSubs.filter(s => Boolean(s.urlTemplate || s.url || s.fromEnv));
+      if (!targets.length) return alert("请先至少填写一条订阅链接");
+      showToast("开始拉取全部 " + targets.length + " 个订阅...");
+      let ok = 0; for (const s of targets) { if (await fetchExtraTabById(s.id, true)) ok++; }
+      showToast("✓ 全部拉取完成：成功 " + ok + " / " + targets.length);
+    }
+
+    function toggleBatchImport() {
+      const box = document.getElementById("batchImportBox");
+      if (box) box.style.display = box.style.display === "none" ? "block" : "none";
+    }
+
+    async function runBatchImport() {
+      const raw = (document.getElementById("batchImportInput")?.value || "").trim();
+      if (!raw) return alert("请先粘贴至少一条订阅链接");
+      const lines = raw.split(/\\r?\\n/).map(l => l.trim()).filter(Boolean);
+      const addedIds = [];
+      lines.forEach((line, i) => {
+        let name = "", url = "";
+        if (line.includes("|")) { const p = line.split("|"); name = p[0].trim(); url = p.slice(1).join("|").trim(); }
+        else { const m = line.match(/https?:\\/\\/\\S+/i); if (m) { url = m[0]; name = line.replace(url, "").trim(); } }
+        if (!/^https?:\\/\\//i.test(url)) return;
+        const exist = extraSubs.find(s => (s.urlTemplate || s.url) === url);
+        if (exist) { addedIds.push(exist.id); return; }
+        const id = "local-" + (Date.now() + i);
+        extraSubs.push({ id, name: name || ("订阅 " + (extraSubs.length + 1)), urlTemplate: url, uaMode: "auto", dateMode: "auto", scheduleEnabled: false, scheduleTime: "21:30", firstName: "", prefix: "", nodes: [], nodeDetails: [], configured: true, fromEnv: false });
+        addedIds.push(id);
+      });
+      if (!addedIds.length) return alert("未识别到有效的 http/https 订阅链接");
+      persistExtraSubs(); renderExtraTabBar(); switchTab(addedIds[0]);
+      document.getElementById("batchImportInput").value = ""; toggleBatchImport();
+      let ok = 0; for (const id of addedIds) { if (await fetchExtraTabById(id, true)) ok++; }
+      showToast("✓ 批量导入 " + addedIds.length + " 个订阅，成功拉取 " + ok + " 个");
+    }
+
     function applyExtraToUrl() {
       const f = getExtraForm(), u = new URL(window.location.href);
-      u.searchParams.set("tab", "extra");
+      u.searchParams.set("tab", activeExtraId);
       const setOrDel = (k, v) => v ? u.searchParams.set(k, v) : u.searchParams.delete(k);
       setOrDel("extra_url", f.url); setOrDel("extra_name", f.name); setOrDel("extra_time", f.scheduleTime);
       setOrDel("extra_schedule", f.scheduleEnabled ? "1" : "0"); setOrDel("extra_mode", f.dateMode);
       setOrDel("extra_ua", f.uaMode); setOrDel("extra_first_name", f.firstName); setOrDel("extra_prefix", f.prefix);
       window.location.href = u.toString();
     }
+
     function filterExtraNodes() {
       const kw = (document.getElementById("extraNodeFilter")?.value || "").trim().toLowerCase();
       document.querySelectorAll("#extraNodeList .node-item").forEach(el => { el.style.display = (!kw || (el.dataset.search || "").includes(kw)) ? "block" : "none"; });
     }
+
     function copyExtraNodes() {
-      if (extraNodesCache.length) return copyText(extraNodesCache.join("\\n"));
+      const s = extraSubs.find(it => it.id === activeExtraId);
+      if (s && s.nodes && s.nodes.length) return copyText(s.nodes.join("\\n"));
       const arr = Array.from(document.querySelectorAll("#extraNodeList button[data-uri]")).map(b => b.dataset.uri);
       if (!arr.length) return alert("当前无节点可复制");
       copyText(arr.join("\\n"));
     }
-    try {
-      const ex = JSON.parse(localStorage.getItem("pf_extra") || "{}");
-      if (ex.url && !document.getElementById("extraUrlInput").value) document.getElementById("extraUrlInput").value = ex.url;
-      if (ex.name && document.getElementById("extraNameInput").value === "HOS WARP") document.getElementById("extraNameInput").value = ex.name;
-      if (ex.scheduleTime && document.getElementById("extraTimeInput").value === "21:30") document.getElementById("extraTimeInput").value = ex.scheduleTime;
-      if (ex.scheduleEnabled !== undefined) {
-        const rd = document.querySelector('input[name="extraSchedule"][value="' + (ex.scheduleEnabled ? "1" : "0") + '"]');
-        if (rd) { rd.checked = true; toggleExtraSchedule(); }
-      }
-      if (ex.firstName && !document.getElementById("extraFirstNameInput").value) document.getElementById("extraFirstNameInput").value = ex.firstName;
-      if (ex.prefix && !document.getElementById("extraPrefixInput").value) document.getElementById("extraPrefixInput").value = ex.prefix;
-    } catch (e) {}
+
+    loadExtraSubsStore();
+    renderExtraTabBar();
+    if (activeTabId !== "main") { activeExtraId = extraSubs.some(s => s.id === activeTabId) ? activeTabId : extraSubs[0].id; renderActiveExtraPanel(); }
+    updateExtraCountdown(); setInterval(updateExtraCountdown, 1000);
   `;
 }
 
-// ==================== 11. UI 渲染模块 ====================
+// ==================== 13. UI 渲染模块 ====================
 /**
  * Web 控制台页面渲染模块
  * 遵循 Element Plus 企业级风格，简洁、专业、克制
@@ -2085,14 +2375,15 @@ function renderExtraTabScript() {
 
 
 
+
 function renderDashboardHtml({
   subUrl, b64SubUrl, nodes, targetUrl, sourceDate, isToday, mode, type,
   authInfo = {}, renameOptions = {}, retryMinutes = 10, statusMsg = "",
-  timing = {}, barkConfig = {}, extraView = {}, activeTab = "main"
+  timing = {}, barkConfig = {}, extraViews = [], extraView = null, activeTab = "main"
 }) {
-  const isExtraActive = activeTab === "extra";
-  const extraCount = Array.isArray(extraView.nodes) ? extraView.nodes.length : 0;
-  const extraBadge = extraView.configured ? `${extraCount}` : "待配置";
+  const views = Array.isArray(extraViews) && extraViews.length > 0 ? extraViews : (extraView ? [extraView] : [{ id: "sub-1", name: "HOS WARP", configured: false, nodes: [] }]);
+  const normalizedTab = activeTab === "extra" ? (views[0]?.id || "sub-1") : (activeTab || "main");
+  const isExtraActive = normalizedTab !== "main";
   const nodeCount = nodes.length;
   const escapedNodes = JSON.stringify(nodes);
   const isProtected = Boolean(authInfo.active);
@@ -2147,7 +2438,7 @@ function renderDashboardHtml({
     .tag-trojan { background: #fdf6ec; color: #b88230; border: 1px solid #f3d19e; }
     .tag-tuic { background: #f4f4f5; color: #606266; border: 1px solid #d3d4d6; }
     .tag-other { background: #f4f4f5; color: #909399; border: 1px solid #e9e9eb; }
-    .tab-bar { display: flex; gap: 8px; margin-bottom: 16px; border-bottom: 1px solid var(--el-border-color); }
+    .tab-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 16px; border-bottom: 1px solid var(--el-border-color); }
     .tab-btn { padding: 10px 18px; font-size: 14px; font-weight: 500; background: transparent; border: none; border-bottom: 2px solid transparent; color: var(--el-text-regular); cursor: pointer; margin-bottom: -1px; }
     .tab-btn.active { color: var(--el-color-primary); border-bottom-color: var(--el-color-primary); font-weight: 600; }
     .tab-badge { display: inline-block; margin-left: 6px; padding: 1px 6px; font-size: 11px; border-radius: 10px; background: #ecf5ff; color: var(--el-color-primary); border: 1px solid #d9ecff; }
@@ -2163,8 +2454,9 @@ function renderDashboardHtml({
       <p style="font-size: 13px; color: var(--el-text-regular);">支持每日免费源自动更新与独立定时订阅频道 (Mihomo / Clash Meta & 小火箭)，统一复用 Bark 通知配置。</p>
     </div>
     <div class="tab-bar">
-      <button id="tabBtnMain" class="tab-btn${isExtraActive ? "" : " active"}" onclick="switchTab('main')">每日免费源 (主订阅)</button>
-      <button id="tabBtnExtra" class="tab-btn${isExtraActive ? " active" : ""}" onclick="switchTab('extra')">独立定时订阅 (Mihomo / 小火箭)<span class="tab-badge">${extraBadge}</span></button>
+      <button type="button" id="tabBtnMain" class="tab-btn${isExtraActive ? "" : " active"}" onclick="switchTab('main')">每日免费源 (主订阅)</button>
+      <span id="extraTabBtns" style="display:contents;">${renderExtraTabButtons(views, normalizedTab)}</span>
+      <button type="button" class="tab-btn" style="color:var(--el-color-primary);" onclick="addExtraTab()">+ 添加订阅</button>
     </div>
     <div id="tabPanelMain" style="${isExtraActive ? "display:none;" : ""}">
 
@@ -2280,7 +2572,7 @@ function renderDashboardHtml({
       </div>
     </div>
     </div>
-    <div id="tabPanelExtra" style="${isExtraActive ? "" : "display:none;"}">${renderExtraTabHtml(extraView)}</div>
+    <div id="tabPanelExtra" style="${isExtraActive ? "" : "display:none;"}">${renderExtraTabHtml(views, normalizedTab)}</div>
   </div>
 
   <script>
@@ -2368,16 +2660,17 @@ function renderDashboardHtml({
       if (p) u.searchParams.set("prefix", p); else u.searchParams.delete("prefix");
       window.location.href = u.toString();
     };
-    ${renderExtraTabScript()}
+    ${renderExtraTabScript(views, normalizedTab)}
   </script>
 </body>
 </html>`;
 }
 
-// ==================== 12. 内部 API 与扩展路由模块 ====================
+// ==================== 14. 内部 API 与扩展路由模块 ====================
 /**
  * 内部 API 路由处理模块 (/api/cron, /api/test-bark, /api/save-bark, /api/extra-preview)
  */
+
 
 
 
@@ -2406,7 +2699,7 @@ async function handleApiRequest({ request, pathname, searchParams, env, ctx }) {
     try {
       const [main, extra] = await Promise.all([
         handleScheduledTask(env, ctx),
-        handleExtraScheduledTask(env, ctx)
+        handleAllExtraScheduledTasks(env, ctx)
       ]);
       return jsonResponse({
         success: true,
@@ -2462,6 +2755,7 @@ async function handleApiRequest({ request, pathname, searchParams, env, ctx }) {
       const firstName = bodyJson.firstName !== undefined ? bodyJson.firstName : searchParams.get("first_name");
       const prefix = bodyJson.prefix !== undefined ? bodyJson.prefix : searchParams.get("prefix");
       const data = await resolveExtraSubscription({
+        requestedId: bodyJson.id || searchParams.get("id") || "",
         requestedUrl: bodyJson.url || searchParams.get("url") || searchParams.get("extra_url") || "",
         requestedName: bodyJson.name || searchParams.get("name") || searchParams.get("extra_name") || "",
         requestedUa: bodyJson.uaMode || searchParams.get("ua") || searchParams.get("extra_ua") || "",
@@ -2484,6 +2778,7 @@ async function handleApiRequest({ request, pathname, searchParams, env, ctx }) {
       }));
       return jsonResponse({
         success: Boolean(data.configured && !data.error && renamedNodes.length > 0) || Boolean(data.configured && data.isYaml && !data.error),
+        id: data.id,
         configured: data.configured,
         name: data.name,
         targetUrl: data.targetUrl,
@@ -2520,9 +2815,12 @@ function scheduleExtraClientPush({ ctx, env, subName, clientUa, clientIp, region
  * 处理独立订阅客户端路由 (/extra/clash, /extra/sub, /extra/sub?b64=1)
  */
 async function handleExtraSubRequest({ request, url, pathname, searchParams, env, ctx, workerVersion }) {
-  const isExtraRoute = pathname === "/extra/sub" || pathname === "/extra/clash" || pathname.startsWith("/extra/sub/");
-  if (!isExtraRoute) return null;
+  const exMatch = pathname.match(/^\/extra\/(?:([^/]+)\/)?(clash|sub)\/?$/);
+  const isLegacySubPrefix = pathname.startsWith("/extra/sub/");
+  if (!exMatch && !isLegacySubPrefix) return null;
 
+  const routeId = exMatch?.[1] || searchParams.get("id") || "";
+  const routeAction = exMatch?.[2] || "sub";
   const clientUa = request.headers.get("user-agent") || "";
   const clientIp = request.headers.get("cf-connecting-ip") || request.headers.get("x-real-ip") || "";
   const region = request.cf && request.cf.country ? `${request.cf.country}${request.cf.city ? "-" + request.cf.city : ""}` : "";
@@ -2531,8 +2829,8 @@ async function handleExtraSubRequest({ request, url, pathname, searchParams, env
   const exB64 = searchParams.get("b64") === "1" || searchParams.get("b64") === "true" || exFormat === "base64" || exFormat === "b64";
   const exForce = searchParams.get("refresh") === "1" || searchParams.get("force") === "1";
   const exFilter = searchParams.get("filter") || "";
-  const wantClash = pathname === "/extra/clash" || exFormat === "clash" || exFormat === "yaml"
-    || (pathname === "/extra/sub" && !exB64 && !exFormat && (clientUa.toLowerCase().includes("mihomo") || clientUa.toLowerCase().includes("clash")));
+  const wantClash = routeAction === "clash" || exFormat === "clash" || exFormat === "yaml"
+    || (routeAction === "sub" && !exB64 && !exFormat && (clientUa.toLowerCase().includes("mihomo") || clientUa.toLowerCase().includes("clash")));
 
   const exCacheUrl = new URL(url.toString());
   exCacheUrl.searchParams.set("_worker_v", workerVersion);
@@ -2553,6 +2851,7 @@ async function handleExtraSubRequest({ request, url, pathname, searchParams, env
   }
 
   const extraData = await resolveExtraSubscription({
+    requestedId: routeId,
     requestedUrl: searchParams.get("extra_url") || searchParams.get("url") || searchParams.get("source") || "",
     requestedName: searchParams.get("extra_name") || "", requestedUa: searchParams.get("extra_ua") || "",
     requestedMode: searchParams.get("extra_mode") || "", requestedTime: searchParams.get("extra_time") || "",
@@ -2592,42 +2891,54 @@ async function handleExtraSubRequest({ request, url, pathname, searchParams, env
 }
 
 /**
- * 构建控制台独立订阅 Tab 视图数据（异常隔离，绝不影响主控制台）
+ * 构建控制台多独立订阅 Tab 视图数据列表（单订阅异常隔离，绝不影响主控制台）
  */
-async function buildExtraDashboardView({ baseUrl, authToken, searchParams, env, ctx }) {
-  try {
-    const reqExUrl = searchParams.get("extra_url") || "", reqExName = searchParams.get("extra_name") || "";
-    const reqExUa = searchParams.get("extra_ua") || "", reqExMode = searchParams.get("extra_mode") || "";
-    const reqExTime = searchParams.get("extra_time") || "", reqExSchedule = searchParams.get("extra_schedule");
-    const reqExFirst = searchParams.get("extra_first_name"), reqExPrefix = searchParams.get("extra_prefix");
-    const exData = await resolveExtraSubscription({
-      requestedUrl: reqExUrl, requestedName: reqExName, requestedUa: reqExUa, requestedMode: reqExMode,
-      requestedTime: reqExTime, requestedSchedule: reqExSchedule, requestedFirstName: reqExFirst, requestedPrefix: reqExPrefix,
-      forceRefresh: searchParams.get("extra_refresh") === "1", triggerSource: "控制台访问触发", env, ctx
-    });
-    const exQuery = [];
-    if (authToken) exQuery.push(`token=${encodeURIComponent(authToken)}`);
-    if (reqExUrl) exQuery.push(`extra_url=${encodeURIComponent(reqExUrl)}`);
-    if (reqExName) exQuery.push(`extra_name=${encodeURIComponent(reqExName)}`);
-    if (reqExUa) exQuery.push(`extra_ua=${encodeURIComponent(reqExUa)}`);
-    if (reqExMode) exQuery.push(`extra_mode=${encodeURIComponent(reqExMode)}`);
-    if (reqExTime) exQuery.push(`extra_time=${encodeURIComponent(reqExTime)}`);
-    if (reqExSchedule !== null && reqExSchedule !== "") exQuery.push(`extra_schedule=${encodeURIComponent(reqExSchedule)}`);
-    if (reqExFirst) exQuery.push(`first_name=${encodeURIComponent(reqExFirst)}`);
-    if (reqExPrefix) exQuery.push(`prefix=${encodeURIComponent(reqExPrefix)}`);
-    const exQs = exQuery.length ? `?${exQuery.join("&")}` : "";
-    const exB64Qs = exQuery.length ? `?b64=1&${exQuery.join("&")}` : "?b64=1";
-    return {
-      ...exData,
-      nodes: renameExtraNodes(exData.nodes || [], { firstName: exData.firstName, prefix: exData.prefix, sourceDate: exData.sourceDate }),
-      clashUrl: `${baseUrl}/extra/clash${exQs}`, b64Url: `${baseUrl}/extra/sub${exB64Qs}`, subUrl: `${baseUrl}/extra/sub${exQs}`
-    };
-  } catch (exErr) {
-    return { configured: false, nodes: [], error: exErr.message, statusMsg: "独立订阅模块异常，主订阅不受影响" };
-  }
+async function buildExtraDashboardViews({ baseUrl, authToken, searchParams, env, ctx }) {
+  const savedConfig = await getSavedConfig(env);
+  const configs = listExtraConfigs(env, savedConfig);
+  const reqExUrl = searchParams.get("extra_url") || "";
+  const targetTab = searchParams.get("tab") || "";
+  const overrideId = reqExUrl ? (configs.find(c => c.id === targetTab)?.id || configs[0].id) : "";
+
+  return Promise.all(configs.map(async cfg => {
+    try {
+      const applyOverride = cfg.id === overrideId;
+      const exData = await resolveExtraSubscription({
+        requestedId: cfg.id,
+        requestedUrl: applyOverride ? reqExUrl : "",
+        requestedName: applyOverride ? (searchParams.get("extra_name") || "") : "",
+        requestedUa: applyOverride ? (searchParams.get("extra_ua") || "") : "",
+        requestedMode: applyOverride ? (searchParams.get("extra_mode") || "") : "",
+        requestedTime: applyOverride ? (searchParams.get("extra_time") || "") : "",
+        requestedSchedule: applyOverride ? searchParams.get("extra_schedule") : null,
+        requestedFirstName: applyOverride ? searchParams.get("extra_first_name") : null,
+        requestedPrefix: applyOverride ? searchParams.get("extra_prefix") : null,
+        forceRefresh: searchParams.get("extra_refresh") === "1" && (!targetTab || targetTab === cfg.id || targetTab === "extra"),
+        triggerSource: "控制台访问触发", env, ctx
+      });
+      const exQuery = [];
+      if (authToken) exQuery.push(`token=${encodeURIComponent(authToken)}`);
+      if (applyOverride && reqExUrl) exQuery.push(`extra_url=${encodeURIComponent(reqExUrl)}`);
+      if (applyOverride && searchParams.get("extra_name")) exQuery.push(`extra_name=${encodeURIComponent(searchParams.get("extra_name"))}`);
+      if (applyOverride && searchParams.get("extra_ua")) exQuery.push(`extra_ua=${encodeURIComponent(searchParams.get("extra_ua"))}`);
+      if (applyOverride && searchParams.get("extra_mode")) exQuery.push(`extra_mode=${encodeURIComponent(searchParams.get("extra_mode"))}`);
+      if (applyOverride && searchParams.get("extra_time")) exQuery.push(`extra_time=${encodeURIComponent(searchParams.get("extra_time"))}`);
+      if (applyOverride && searchParams.get("extra_schedule") !== null) exQuery.push(`extra_schedule=${encodeURIComponent(searchParams.get("extra_schedule"))}`);
+      if (applyOverride && searchParams.get("extra_first_name")) exQuery.push(`first_name=${encodeURIComponent(searchParams.get("extra_first_name"))}`);
+      if (applyOverride && searchParams.get("extra_prefix")) exQuery.push(`prefix=${encodeURIComponent(searchParams.get("extra_prefix"))}`);
+      const exQs = exQuery.length ? `?${exQuery.join("&")}` : "";
+      const exB64Qs = exQuery.length ? `?b64=1&${exQuery.join("&")}` : "?b64=1";
+      const renamedNodes = renameExtraNodes(exData.nodes || [], { firstName: exData.firstName, prefix: exData.prefix, sourceDate: exData.sourceDate });
+      const nodeDetails = renamedNodes.map(uri => ({ proto: (uri.split("://")[0] || "node").toLowerCase(), name: extractNodeDisplayName(uri), uri }));
+      const pathBase = `${baseUrl}/extra/${encodeURIComponent(cfg.id)}`;
+      return { ...exData, nodes: renamedNodes, nodeDetails, clashUrl: `${pathBase}/clash${exQs}`, b64Url: `${pathBase}/sub${exB64Qs}`, subUrl: `${pathBase}/sub${exQs}` };
+    } catch (exErr) {
+      return { id: cfg.id, name: cfg.name, fromEnv: cfg.fromEnv, configured: false, nodes: [], nodeDetails: [], error: exErr.message, statusMsg: "该订阅加载异常，其他订阅不受影响" };
+    }
+  }));
 }
 
-// ==================== 13. Worker 主入口 ====================
+// ==================== 15. Worker 主入口 ====================
 /**
  * Cloudflare Worker 主入口
  * 支持 HTTP 请求路由处理与 Cron 定时事件监听 (scheduled)
@@ -2807,7 +3118,9 @@ export default {
       const subUrl = `${baseUrl}/sub${queryStr}`;
       const b64SubUrl = `${baseUrl}/sub${b64QueryStr}`;
       const savedConfig = await getSavedConfig(env);
-      const extraView = await buildExtraDashboardView({ baseUrl, authToken: auth.token, searchParams, env, ctx });
+      const extraViews = await buildExtraDashboardViews({ baseUrl, authToken: auth.token, searchParams, env, ctx });
+      const rawTab = searchParams.get("tab") || "main";
+      const activeTab = rawTab === "extra" ? (extraViews[0]?.id || "sub-1") : rawTab;
 
       const html = renderDashboardHtml({
         subUrl, b64SubUrl, nodes, targetUrl: data.targetUrl, sourceDate: data.sourceDate,
@@ -2820,8 +3133,8 @@ export default {
           isToday: data.isToday
         },
         barkConfig: savedConfig,
-        extraView,
-        activeTab: searchParams.get("tab") === "extra" ? "extra" : "main"
+        extraViews,
+        activeTab
       });
 
       const response = new Response(html, {
@@ -2850,7 +3163,7 @@ export default {
   async scheduled(event, env, ctx) {
     ctx.waitUntil(Promise.allSettled([
       handleScheduledTask(env, ctx),
-      handleExtraScheduledTask(env, ctx)
+      handleAllExtraScheduledTasks(env, ctx)
     ]));
   }
 };

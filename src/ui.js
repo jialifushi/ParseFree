@@ -4,16 +4,17 @@
  * 支持自动日期模式 / 手动编辑地址模式切换，支持 V2Ray / Clash 源切换与节点重命名规则自定义
  */
 
-import { renderExtraTabHtml, renderExtraTabScript } from "./ui-extra.js";
+import { renderExtraTabButtons, renderExtraTabHtml } from "./ui-extra.js";
+import { renderExtraTabScript } from "./ui-extra-script.js";
 
 export function renderDashboardHtml({
   subUrl, b64SubUrl, nodes, targetUrl, sourceDate, isToday, mode, type,
   authInfo = {}, renameOptions = {}, retryMinutes = 10, statusMsg = "",
-  timing = {}, barkConfig = {}, extraView = {}, activeTab = "main"
+  timing = {}, barkConfig = {}, extraViews = [], extraView = null, activeTab = "main"
 }) {
-  const isExtraActive = activeTab === "extra";
-  const extraCount = Array.isArray(extraView.nodes) ? extraView.nodes.length : 0;
-  const extraBadge = extraView.configured ? `${extraCount}` : "待配置";
+  const views = Array.isArray(extraViews) && extraViews.length > 0 ? extraViews : (extraView ? [extraView] : [{ id: "sub-1", name: "HOS WARP", configured: false, nodes: [] }]);
+  const normalizedTab = activeTab === "extra" ? (views[0]?.id || "sub-1") : (activeTab || "main");
+  const isExtraActive = normalizedTab !== "main";
   const nodeCount = nodes.length;
   const escapedNodes = JSON.stringify(nodes);
   const isProtected = Boolean(authInfo.active);
@@ -68,7 +69,7 @@ export function renderDashboardHtml({
     .tag-trojan { background: #fdf6ec; color: #b88230; border: 1px solid #f3d19e; }
     .tag-tuic { background: #f4f4f5; color: #606266; border: 1px solid #d3d4d6; }
     .tag-other { background: #f4f4f5; color: #909399; border: 1px solid #e9e9eb; }
-    .tab-bar { display: flex; gap: 8px; margin-bottom: 16px; border-bottom: 1px solid var(--el-border-color); }
+    .tab-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 16px; border-bottom: 1px solid var(--el-border-color); }
     .tab-btn { padding: 10px 18px; font-size: 14px; font-weight: 500; background: transparent; border: none; border-bottom: 2px solid transparent; color: var(--el-text-regular); cursor: pointer; margin-bottom: -1px; }
     .tab-btn.active { color: var(--el-color-primary); border-bottom-color: var(--el-color-primary); font-weight: 600; }
     .tab-badge { display: inline-block; margin-left: 6px; padding: 1px 6px; font-size: 11px; border-radius: 10px; background: #ecf5ff; color: var(--el-color-primary); border: 1px solid #d9ecff; }
@@ -84,8 +85,9 @@ export function renderDashboardHtml({
       <p style="font-size: 13px; color: var(--el-text-regular);">支持每日免费源自动更新与独立定时订阅频道 (Mihomo / Clash Meta & 小火箭)，统一复用 Bark 通知配置。</p>
     </div>
     <div class="tab-bar">
-      <button id="tabBtnMain" class="tab-btn${isExtraActive ? "" : " active"}" onclick="switchTab('main')">每日免费源 (主订阅)</button>
-      <button id="tabBtnExtra" class="tab-btn${isExtraActive ? " active" : ""}" onclick="switchTab('extra')">独立定时订阅 (Mihomo / 小火箭)<span class="tab-badge">${extraBadge}</span></button>
+      <button type="button" id="tabBtnMain" class="tab-btn${isExtraActive ? "" : " active"}" onclick="switchTab('main')">每日免费源 (主订阅)</button>
+      <span id="extraTabBtns" style="display:contents;">${renderExtraTabButtons(views, normalizedTab)}</span>
+      <button type="button" class="tab-btn" style="color:var(--el-color-primary);" onclick="addExtraTab()">+ 添加订阅</button>
     </div>
     <div id="tabPanelMain" style="${isExtraActive ? "display:none;" : ""}">
 
@@ -201,7 +203,7 @@ export function renderDashboardHtml({
       </div>
     </div>
     </div>
-    <div id="tabPanelExtra" style="${isExtraActive ? "" : "display:none;"}">${renderExtraTabHtml(extraView)}</div>
+    <div id="tabPanelExtra" style="${isExtraActive ? "" : "display:none;"}">${renderExtraTabHtml(views, normalizedTab)}</div>
   </div>
 
   <script>
@@ -289,7 +291,7 @@ export function renderDashboardHtml({
       if (p) u.searchParams.set("prefix", p); else u.searchParams.delete("prefix");
       window.location.href = u.toString();
     };
-    ${renderExtraTabScript()}
+    ${renderExtraTabScript(views, normalizedTab)}
   </script>
 </body>
 </html>`;

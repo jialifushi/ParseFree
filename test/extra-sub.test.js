@@ -3,7 +3,11 @@ import worker from "../src/index.js";
 import { parseSubscription } from "../src/parser.js";
 import { renameExtraNodes } from "../src/renamer.js";
 import { parseTimeHm, computeDailyTargetMeta, parseSubscriptionUserinfo, formatDate, getBeijingDate } from "../src/utils.js";
-import { applyDateTemplate, handleExtraScheduledTask } from "../src/extra-sub.js";
+import { applyDateTemplate, handleExtraScheduledTask, handleAllExtraScheduledTasks } from "../src/extra-sub.js";
+import { listExtraConfigs } from "../src/extra-registry.js";
+import { buildExtraDashboardViews } from "../src/api.js";
+import { renderDashboardHtml } from "../src/ui.js";
+import vm from "vm";
 import distWorkerModule from "../dist/worker.js";
 import rootWorkerModule from "../_worker.js";
 
@@ -255,6 +259,64 @@ async function runExtraTests() {
       await wb.flush();
     }
     console.log("6. ✓ 打包产物 dist/worker.js 与 _worker.js 扩展路由完整性验证通过");
+
+    // 7. 多订阅注册表、独立 ID 路由、联合定时任务与多 Tab SSR 渲染校验
+    const multiEnv = {
+      EXTRA_SUB_URL: "https://meta.test/{YYYYMMDD}.yaml",
+      EXTRA_SUB_NAME: "HOS WARP",
+      EXTRA_SUB_TIME: "00:00",
+      EXTRA_SUB_URL_2: "https://clash-ua-only.test/sub?token=20250101abc",
+      EXTRA_SUB_NAME_2: "备用WARP",
+      EXTRA_SCHEDULE_ENABLED_2: "0",
+      BARK_SERVER: "https://bark.test",
+      BARK_KEY: "shared-bark-key"
+    };
+    const cfgs = listExtraConfigs(multiEnv);
+    assert.strictEqual(cfgs.length, 2, "应识别 2 条编号槽位订阅");
+    assert.strictEqual(cfgs[0].id, "sub-1");
+    assert.strictEqual(cfgs[1].id, "sub-2");
+    assert.strictEqual(cfgs[1].scheduleEnabled, false);
+
+    const jsonCfgs = listExtraConfigs({ EXTRA_SUBS_JSON: JSON.stringify([{ id: "vip", name: "VIP", url: "https://meta.test/{YYYYMMDD}.yaml" }]) });
+    assert.strictEqual(jsonCfgs.length, 1 && jsonCfgs[0].id === "vip" ? 1 : 0);
+
+    const wm = makeWaitUntil();
+    const m1 = await worker.fetch(new Request("http://localhost/extra/sub-1/clash"), multiEnv, wm.ctx);
+    const m2 = await worker.fetch(new Request("http://localhost/extra/sub-2/sub?b64=1"), multiEnv, wm.ctx);
+    assert.strictEqual(m1.status, 200);
+    assert.strictEqual(m2.status, 200);
+    assert((await m1.text()).includes("香港 Reality 01"));
+    assert(Buffer.from(await m2.text(), "base64").toString("utf-8").includes("WARP-1"));
+
+    const p2 = await worker.fetch(new Request("http://localhost/api/extra-preview", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: "sub-2" })
+    }), multiEnv, wm.ctx);
+    const p2Json = await p2.json();
+    assert.strictEqual(p2Json.id, "sub-2");
+    assert.strictEqual(p2Json.name, "备用WARP");
+    assert(p2Json.nodeDetails.length === 1 && p2Json.nodeDetails[0].name === "WARP-1");
+
+    const allCron = await handleAllExtraScheduledTasks(multiEnv, wm.ctx);
+    assert.strictEqual(allCron.total, 2);
+    assert.strictEqual(allCron.results[1].manualOnly, true);
+
+    const views = await buildExtraDashboardViews({ baseUrl: "http://localhost", authToken: "", searchParams: new URLSearchParams("tab=sub-2"), env: multiEnv, ctx: wm.ctx });
+    assert.strictEqual(views.length, 2);
+    const html = renderDashboardHtml({
+      subUrl: "http://localhost/sub", b64SubUrl: "http://localhost/sub?b64=1", nodes: [], targetUrl: "", sourceDate: "20261220",
+      isToday: true, mode: "auto", type: "clash", extraViews: views, activeTab: "sub-2"
+    });
+    assert(html.includes("HOS WARP") && html.includes("备用WARP") && html.includes("batchImportBox") && html.includes("addExtraTab"));
+    const sm = html.match(/<script>([\s\S]*?)<\/script>/);
+    assert(sm, "页面应包含内联 script");
+    new vm.Script(sm[1]);
+
+    const rMultiDist = await distWorkerModule.fetch(new Request("http://localhost/extra/sub-2/sub?b64=1"), multiEnv, wm.ctx);
+    const rMultiRoot = await rootWorkerModule.fetch(new Request("http://localhost/extra/sub-2/sub?b64=1"), multiEnv, wm.ctx);
+    assert.strictEqual(rMultiDist.status, 200);
+    assert.strictEqual(rMultiRoot.status, 200);
+    await wm.flush();
+    console.log("7. ✓ 多订阅注册表、独立ID路由、联合定时任务、多Tab SSR渲染与JS语法校验通过");
   } finally {
     globalThis.fetch = origFetch;
   }

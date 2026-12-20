@@ -8,10 +8,10 @@ import { toBase64 } from "./utils.js";
 import { renderDashboardHtml } from "./ui.js";
 import { verifyAuth, buildAuthRequiredResponse } from "./auth.js";
 import { resolveSubscriptionData, handleScheduledTask, getSavedConfig, getCacheVersion } from "./manager.js";
-import { handleExtraScheduledTask } from "./extra-sub.js";
+import { handleAllExtraScheduledTasks } from "./extra-sub.js";
 import { processAndRenameNodes, DEFAULT_FIRST_NODE_NAME, DEFAULT_NODE_PREFIX } from "./renamer.js";
 import { sendClientFetchPush } from "./bark.js";
-import { handleApiRequest, handleExtraSubRequest, buildExtraDashboardView } from "./api.js";
+import { handleApiRequest, handleExtraSubRequest, buildExtraDashboardViews } from "./api.js";
 
 const CLIENT_UA_PATTERNS = [
   "clash", "mihomo", "v2ray", "shadowrocket", "quantumult",
@@ -177,7 +177,9 @@ export default {
       const subUrl = `${baseUrl}/sub${queryStr}`;
       const b64SubUrl = `${baseUrl}/sub${b64QueryStr}`;
       const savedConfig = await getSavedConfig(env);
-      const extraView = await buildExtraDashboardView({ baseUrl, authToken: auth.token, searchParams, env, ctx });
+      const extraViews = await buildExtraDashboardViews({ baseUrl, authToken: auth.token, searchParams, env, ctx });
+      const rawTab = searchParams.get("tab") || "main";
+      const activeTab = rawTab === "extra" ? (extraViews[0]?.id || "sub-1") : rawTab;
 
       const html = renderDashboardHtml({
         subUrl, b64SubUrl, nodes, targetUrl: data.targetUrl, sourceDate: data.sourceDate,
@@ -190,8 +192,8 @@ export default {
           isToday: data.isToday
         },
         barkConfig: savedConfig,
-        extraView,
-        activeTab: searchParams.get("tab") === "extra" ? "extra" : "main"
+        extraViews,
+        activeTab
       });
 
       const response = new Response(html, {
@@ -220,7 +222,7 @@ export default {
   async scheduled(event, env, ctx) {
     ctx.waitUntil(Promise.allSettled([
       handleScheduledTask(env, ctx),
-      handleExtraScheduledTask(env, ctx)
+      handleAllExtraScheduledTasks(env, ctx)
     ]));
   }
 };

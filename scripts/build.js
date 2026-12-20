@@ -14,11 +14,13 @@ const modules = [
   ["5. 节点名称清洗与重命名模块", "src/renamer.js"],
   ["6. Bark 推送服务模块", "src/bark.js"],
   ["7. 订阅源与状态管理模块", "src/manager.js"],
-  ["8. 独立定时订阅管理模块", "src/extra-sub.js"],
-  ["9. 账号密码鉴权模块", "src/auth.js"],
-  ["10. 独立订阅 UI 渲染模块", "src/ui-extra.js"],
-  ["11. UI 渲染模块", "src/ui.js"],
-  ["12. 内部 API 与扩展路由模块", "src/api.js"]
+  ["8. 独立订阅配置注册模块", "src/extra-registry.js"],
+  ["9. 独立定时订阅管理模块", "src/extra-sub.js"],
+  ["10. 账号密码鉴权模块", "src/auth.js"],
+  ["11. 独立订阅 UI 渲染模块", "src/ui-extra.js"],
+  ["12. 独立订阅交互脚本模块", "src/ui-extra-script.js"],
+  ["13. UI 渲染模块", "src/ui.js"],
+  ["14. 内部 API 与扩展路由模块", "src/api.js"]
 ];
 
 function cleanModule(code) {
@@ -54,7 +56,7 @@ const bundleContent = `/**
 
 ${sections.join("\n\n")}
 
-// ==================== 13. Worker 主入口 ====================
+// ==================== 15. Worker 主入口 ====================
 ${cleanedIndex}
 `;
 

@@ -3,7 +3,8 @@
  */
 
 import { handleScheduledTask, getSavedConfig, saveConfig } from "./manager.js";
-import { resolveExtraSubscription, handleExtraScheduledTask, getExtraCacheVersion } from "./extra-sub.js";
+import { listExtraConfigs } from "./extra-registry.js";
+import { resolveExtraSubscription, handleAllExtraScheduledTasks, getExtraCacheVersion } from "./extra-sub.js";
 import { sendBarkNotification, sendExtraClientFetchPush } from "./bark.js";
 import { renameExtraNodes } from "./renamer.js";
 import { extractNodeDisplayName } from "./ui-extra.js";
@@ -29,7 +30,7 @@ export async function handleApiRequest({ request, pathname, searchParams, env, c
     try {
       const [main, extra] = await Promise.all([
         handleScheduledTask(env, ctx),
-        handleExtraScheduledTask(env, ctx)
+        handleAllExtraScheduledTasks(env, ctx)
       ]);
       return jsonResponse({
         success: true,
@@ -85,6 +86,7 @@ export async function handleApiRequest({ request, pathname, searchParams, env, c
       const firstName = bodyJson.firstName !== undefined ? bodyJson.firstName : searchParams.get("first_name");
       const prefix = bodyJson.prefix !== undefined ? bodyJson.prefix : searchParams.get("prefix");
       const data = await resolveExtraSubscription({
+        requestedId: bodyJson.id || searchParams.get("id") || "",
         requestedUrl: bodyJson.url || searchParams.get("url") || searchParams.get("extra_url") || "",
         requestedName: bodyJson.name || searchParams.get("name") || searchParams.get("extra_name") || "",
         requestedUa: bodyJson.uaMode || searchParams.get("ua") || searchParams.get("extra_ua") || "",
@@ -107,6 +109,7 @@ export async function handleApiRequest({ request, pathname, searchParams, env, c
       }));
       return jsonResponse({
         success: Boolean(data.configured && !data.error && renamedNodes.length > 0) || Boolean(data.configured && data.isYaml && !data.error),
+        id: data.id,
         configured: data.configured,
         name: data.name,
         targetUrl: data.targetUrl,
@@ -143,9 +146,12 @@ function scheduleExtraClientPush({ ctx, env, subName, clientUa, clientIp, region
  * 处理独立订阅客户端路由 (/extra/clash, /extra/sub, /extra/sub?b64=1)
  */
 export async function handleExtraSubRequest({ request, url, pathname, searchParams, env, ctx, workerVersion }) {
-  const isExtraRoute = pathname === "/extra/sub" || pathname === "/extra/clash" || pathname.startsWith("/extra/sub/");
-  if (!isExtraRoute) return null;
+  const exMatch = pathname.match(/^\/extra\/(?:([^/]+)\/)?(clash|sub)\/?$/);
+  const isLegacySubPrefix = pathname.startsWith("/extra/sub/");
+  if (!exMatch && !isLegacySubPrefix) return null;
 
+  const routeId = exMatch?.[1] || searchParams.get("id") || "";
+  const routeAction = exMatch?.[2] || "sub";
   const clientUa = request.headers.get("user-agent") || "";
   const clientIp = request.headers.get("cf-connecting-ip") || request.headers.get("x-real-ip") || "";
   const region = request.cf && request.cf.country ? `${request.cf.country}${request.cf.city ? "-" + request.cf.city : ""}` : "";
@@ -154,8 +160,8 @@ export async function handleExtraSubRequest({ request, url, pathname, searchPara
   const exB64 = searchParams.get("b64") === "1" || searchParams.get("b64") === "true" || exFormat === "base64" || exFormat === "b64";
   const exForce = searchParams.get("refresh") === "1" || searchParams.get("force") === "1";
   const exFilter = searchParams.get("filter") || "";
-  const wantClash = pathname === "/extra/clash" || exFormat === "clash" || exFormat === "yaml"
-    || (pathname === "/extra/sub" && !exB64 && !exFormat && (clientUa.toLowerCase().includes("mihomo") || clientUa.toLowerCase().includes("clash")));
+  const wantClash = routeAction === "clash" || exFormat === "clash" || exFormat === "yaml"
+    || (routeAction === "sub" && !exB64 && !exFormat && (clientUa.toLowerCase().includes("mihomo") || clientUa.toLowerCase().includes("clash")));
 
   const exCacheUrl = new URL(url.toString());
   exCacheUrl.searchParams.set("_worker_v", workerVersion);
@@ -176,6 +182,7 @@ export async function handleExtraSubRequest({ request, url, pathname, searchPara
   }
 
   const extraData = await resolveExtraSubscription({
+    requestedId: routeId,
     requestedUrl: searchParams.get("extra_url") || searchParams.get("url") || searchParams.get("source") || "",
     requestedName: searchParams.get("extra_name") || "", requestedUa: searchParams.get("extra_ua") || "",
     requestedMode: searchParams.get("extra_mode") || "", requestedTime: searchParams.get("extra_time") || "",
@@ -215,37 +222,49 @@ export async function handleExtraSubRequest({ request, url, pathname, searchPara
 }
 
 /**
- * 构建控制台独立订阅 Tab 视图数据（异常隔离，绝不影响主控制台）
+ * 构建控制台多独立订阅 Tab 视图数据列表（单订阅异常隔离，绝不影响主控制台）
  */
-export async function buildExtraDashboardView({ baseUrl, authToken, searchParams, env, ctx }) {
-  try {
-    const reqExUrl = searchParams.get("extra_url") || "", reqExName = searchParams.get("extra_name") || "";
-    const reqExUa = searchParams.get("extra_ua") || "", reqExMode = searchParams.get("extra_mode") || "";
-    const reqExTime = searchParams.get("extra_time") || "", reqExSchedule = searchParams.get("extra_schedule");
-    const reqExFirst = searchParams.get("extra_first_name"), reqExPrefix = searchParams.get("extra_prefix");
-    const exData = await resolveExtraSubscription({
-      requestedUrl: reqExUrl, requestedName: reqExName, requestedUa: reqExUa, requestedMode: reqExMode,
-      requestedTime: reqExTime, requestedSchedule: reqExSchedule, requestedFirstName: reqExFirst, requestedPrefix: reqExPrefix,
-      forceRefresh: searchParams.get("extra_refresh") === "1", triggerSource: "控制台访问触发", env, ctx
-    });
-    const exQuery = [];
-    if (authToken) exQuery.push(`token=${encodeURIComponent(authToken)}`);
-    if (reqExUrl) exQuery.push(`extra_url=${encodeURIComponent(reqExUrl)}`);
-    if (reqExName) exQuery.push(`extra_name=${encodeURIComponent(reqExName)}`);
-    if (reqExUa) exQuery.push(`extra_ua=${encodeURIComponent(reqExUa)}`);
-    if (reqExMode) exQuery.push(`extra_mode=${encodeURIComponent(reqExMode)}`);
-    if (reqExTime) exQuery.push(`extra_time=${encodeURIComponent(reqExTime)}`);
-    if (reqExSchedule !== null && reqExSchedule !== "") exQuery.push(`extra_schedule=${encodeURIComponent(reqExSchedule)}`);
-    if (reqExFirst) exQuery.push(`first_name=${encodeURIComponent(reqExFirst)}`);
-    if (reqExPrefix) exQuery.push(`prefix=${encodeURIComponent(reqExPrefix)}`);
-    const exQs = exQuery.length ? `?${exQuery.join("&")}` : "";
-    const exB64Qs = exQuery.length ? `?b64=1&${exQuery.join("&")}` : "?b64=1";
-    return {
-      ...exData,
-      nodes: renameExtraNodes(exData.nodes || [], { firstName: exData.firstName, prefix: exData.prefix, sourceDate: exData.sourceDate }),
-      clashUrl: `${baseUrl}/extra/clash${exQs}`, b64Url: `${baseUrl}/extra/sub${exB64Qs}`, subUrl: `${baseUrl}/extra/sub${exQs}`
-    };
-  } catch (exErr) {
-    return { configured: false, nodes: [], error: exErr.message, statusMsg: "独立订阅模块异常，主订阅不受影响" };
-  }
+export async function buildExtraDashboardViews({ baseUrl, authToken, searchParams, env, ctx }) {
+  const savedConfig = await getSavedConfig(env);
+  const configs = listExtraConfigs(env, savedConfig);
+  const reqExUrl = searchParams.get("extra_url") || "";
+  const targetTab = searchParams.get("tab") || "";
+  const overrideId = reqExUrl ? (configs.find(c => c.id === targetTab)?.id || configs[0].id) : "";
+
+  return Promise.all(configs.map(async cfg => {
+    try {
+      const applyOverride = cfg.id === overrideId;
+      const exData = await resolveExtraSubscription({
+        requestedId: cfg.id,
+        requestedUrl: applyOverride ? reqExUrl : "",
+        requestedName: applyOverride ? (searchParams.get("extra_name") || "") : "",
+        requestedUa: applyOverride ? (searchParams.get("extra_ua") || "") : "",
+        requestedMode: applyOverride ? (searchParams.get("extra_mode") || "") : "",
+        requestedTime: applyOverride ? (searchParams.get("extra_time") || "") : "",
+        requestedSchedule: applyOverride ? searchParams.get("extra_schedule") : null,
+        requestedFirstName: applyOverride ? searchParams.get("extra_first_name") : null,
+        requestedPrefix: applyOverride ? searchParams.get("extra_prefix") : null,
+        forceRefresh: searchParams.get("extra_refresh") === "1" && (!targetTab || targetTab === cfg.id || targetTab === "extra"),
+        triggerSource: "控制台访问触发", env, ctx
+      });
+      const exQuery = [];
+      if (authToken) exQuery.push(`token=${encodeURIComponent(authToken)}`);
+      if (applyOverride && reqExUrl) exQuery.push(`extra_url=${encodeURIComponent(reqExUrl)}`);
+      if (applyOverride && searchParams.get("extra_name")) exQuery.push(`extra_name=${encodeURIComponent(searchParams.get("extra_name"))}`);
+      if (applyOverride && searchParams.get("extra_ua")) exQuery.push(`extra_ua=${encodeURIComponent(searchParams.get("extra_ua"))}`);
+      if (applyOverride && searchParams.get("extra_mode")) exQuery.push(`extra_mode=${encodeURIComponent(searchParams.get("extra_mode"))}`);
+      if (applyOverride && searchParams.get("extra_time")) exQuery.push(`extra_time=${encodeURIComponent(searchParams.get("extra_time"))}`);
+      if (applyOverride && searchParams.get("extra_schedule") !== null) exQuery.push(`extra_schedule=${encodeURIComponent(searchParams.get("extra_schedule"))}`);
+      if (applyOverride && searchParams.get("extra_first_name")) exQuery.push(`first_name=${encodeURIComponent(searchParams.get("extra_first_name"))}`);
+      if (applyOverride && searchParams.get("extra_prefix")) exQuery.push(`prefix=${encodeURIComponent(searchParams.get("extra_prefix"))}`);
+      const exQs = exQuery.length ? `?${exQuery.join("&")}` : "";
+      const exB64Qs = exQuery.length ? `?b64=1&${exQuery.join("&")}` : "?b64=1";
+      const renamedNodes = renameExtraNodes(exData.nodes || [], { firstName: exData.firstName, prefix: exData.prefix, sourceDate: exData.sourceDate });
+      const nodeDetails = renamedNodes.map(uri => ({ proto: (uri.split("://")[0] || "node").toLowerCase(), name: extractNodeDisplayName(uri), uri }));
+      const pathBase = `${baseUrl}/extra/${encodeURIComponent(cfg.id)}`;
+      return { ...exData, nodes: renamedNodes, nodeDetails, clashUrl: `${pathBase}/clash${exQs}`, b64Url: `${pathBase}/sub${exB64Qs}`, subUrl: `${pathBase}/sub${exQs}` };
+    } catch (exErr) {
+      return { id: cfg.id, name: cfg.name, fromEnv: cfg.fromEnv, configured: false, nodes: [], nodeDetails: [], error: exErr.message, statusMsg: "该订阅加载异常，其他订阅不受影响" };
+    }
+  }));
 }
