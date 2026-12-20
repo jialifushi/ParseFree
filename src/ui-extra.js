@@ -71,6 +71,11 @@ export function renderExtraTabHtml(extraViews = [], activeTab = "main") {
   const firstName = extraView.firstName || "";
   const prefix = extraView.prefix || "";
   const nodes = Array.isArray(extraView.nodes) ? extraView.nodes : [];
+  const sources = Array.isArray(extraView.sources) ? extraView.sources : [];
+  const sourceTabsHtml = sources.length > 1
+    ? `<button type="button" class="btn btn-primary" style="padding:4px 10px;font-size:12px;" onclick="selectExtraSource(-1)">全部合并 (${nodes.length})</button>`
+      + sources.map((src, i) => `<button type="button" class="btn btn-default" style="padding:4px 10px;font-size:12px;${src.error && !src.nodeCount ? "color:#f56c6c;border-color:#fbc4c4;" : ""}" title="${escapeHtmlAttr(src.urlTemplate || "")}" onclick="selectExtraSource(${i})">${escapeHtmlAttr(src.label || `链接 ${i + 1}`)} (${src.error && !src.nodeCount ? "失败" : (src.nodeCount || 0)})</button>`).join("")
+    : "";
   const configured = Boolean(extraView.configured);
   const isToday = Boolean(extraView.isToday);
   const isTodayLocked = Boolean(extraView.isTodayLocked);
@@ -138,8 +143,8 @@ export function renderExtraTabHtml(extraViews = [], activeTab = "main") {
         <label class="radio-label"><input type="radio" name="extraSchedule" value="0" ${!scheduleEnabled ? "checked" : ""} onchange="toggleExtraSchedule()"> 取消定时 (仅手动拉取)</label>
       </div>
       <div style="margin-bottom:12px;">
-        <div class="meta-label">订阅链接地址 (支持直接粘贴 https://.../sub?token=... 或含日期模板 {YYYYMMDD})：</div>
-        <input type="text" class="input-control" id="extraUrlInput" value="${escapeHtmlAttr(urlTemplate)}" placeholder="留空则使用 CF 环境变量 EXTRA_SUB_URL" style="width:100%;">
+        <div class="meta-label">订阅链接地址（支持多行粘贴多条链接，每换行识别为一个地址，可选 <code>名称|https://...</code>）：<span id="extraUrlCountTip" style="color:var(--el-color-primary);font-weight:600;margin-left:6px;"></span></div>
+        <textarea rows="3" class="input-control" id="extraUrlInput" oninput="updateExtraUrlCount()" placeholder="每行粘贴一条订阅链接，例如：&#10;https://example1.com/sub?token=xxx&#10;备用|https://example2.com/clash.yaml" style="width:100%;font-family:monospace;resize:vertical;">${escapeHtmlAttr(urlTemplate)}</textarea>
       </div>
       <div style="margin-bottom:10px;font-size:13px;">
         <span style="font-weight:600;margin-right:10px;">日期模式：</span>
@@ -180,6 +185,8 @@ export function renderExtraTabHtml(extraViews = [], activeTab = "main") {
         <span>节点明细预览 (<span id="extraListCount">${nodes.length}</span>)</span>
         <span id="extraProtoSummary" style="font-size:12px;font-weight:400;color:var(--el-text-secondary);">${escapeHtmlAttr(protoSummary)}</span>
       </div>
+      <div id="extraSourceTabs" style="${sources.length > 1 ? "display:flex;" : "display:none;"}flex-wrap:wrap;gap:6px;margin-bottom:10px;">${sourceTabsHtml}</div>
+      <div id="extraSourceMeta" style="display:none;font-size:12px;color:var(--el-text-secondary);margin-bottom:8px;padding:6px 10px;background:#f5f7fa;border:1px solid var(--el-border-light);border-radius:4px;word-break:break-all;"></div>
       <div style="margin-bottom:10px;"><input type="text" class="input-control" id="extraNodeFilter" placeholder="输入关键词或协议筛选节点（如 台湾 / masque / wireguard / vless）" oninput="filterExtraNodes()" style="width:100%;"></div>
       <div class="node-list" id="extraNodeList">${nodeRowsHtml}</div>
     </div>

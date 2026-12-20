@@ -201,7 +201,7 @@ npm run deploy
 | `EXTRA_FIRST_NODE_NAME` | 空 | 可选：自定义首节点名称（留空保持原名） |
 | `EXTRA_NODE_PREFIX` | 空 | 可选：自定义普通节点前缀（留空保持原名） |
 
-- **多订阅导入与多 Tab 切换**：支持网页端 `+ 添加订阅`、多行批量导入（`名称|链接` 或纯 URL）、一键拉取全部订阅，每个订阅拥有独立 Tab（带实时节点数徽标）、独立客户端订阅链接及独立节点明细预览。
+- **多订阅导入与多 Tab 切换**：支持网页端 `+ 添加订阅`、在「订阅链接地址」多行粘贴多条链接（换行即识别为独立链接并在「节点明细预览」快速切换预览）、多行批量导入、一键拉取全部订阅，每个订阅拥有独立 Tab（带实时节点数徽标）、独立客户端订阅链接及独立节点明细预览。
 - **后台多订阅环境变量**：除原有槽位 1（`EXTRA_SUB_URL`）外，支持 `EXTRA_SUB_URL_2` ~ `EXTRA_SUB_URL_10`（配套 `_NAME_N` / `_UA_N` / `_MODE_N` / `_TIME_N` / `_SCHEDULE_ENABLED_N`），也支持 JSON 数组 `EXTRA_SUBS_JSON`。
 - **独立订阅路由**：支持 `/extra/<id>/clash`、`/extra/<id>/sub?b64=1`、`/extra/<id>/sub`（同时保留 `/extra/clash` 与 `/extra/sub` 兼容旧链接）。
 

@@ -10,6 +10,14 @@ import { renameExtraNodes } from "./renamer.js";
 import { extractNodeDisplayName } from "./ui-extra.js";
 import { toBase64 } from "./utils.js";
 
+function formatExtraSources(sources = [], renameOpts = {}) {
+  return (Array.isArray(sources) ? sources : []).map(src => {
+    const nodes = renameExtraNodes(src.nodes || [], renameOpts);
+    const nodeDetails = nodes.map(uri => ({ proto: (uri.split("://")[0] || "node").toLowerCase(), name: extractNodeDisplayName(uri), uri }));
+    return { ...src, nodes, nodeCount: nodes.length, nodeDetails };
+  });
+}
+
 function jsonResponse(payload, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(payload), {
     status,
@@ -97,35 +105,18 @@ export async function handleApiRequest({ request, pathname, searchParams, env, c
         forceRefresh: bodyJson.forceRefresh !== undefined ? Boolean(bodyJson.forceRefresh) : true,
         triggerSource: "手动拉取预览", env, ctx
       });
-      const renamedNodes = renameExtraNodes(data.nodes || [], {
-        firstName: data.firstName,
-        prefix: data.prefix,
-        sourceDate: data.sourceDate
-      });
-      const nodeDetails = renamedNodes.map(uri => ({
-        proto: (uri.split("://")[0] || "node").toLowerCase(),
-        name: extractNodeDisplayName(uri),
-        uri
-      }));
+      const renameOpts = { firstName: data.firstName, prefix: data.prefix, sourceDate: data.sourceDate };
+      const renamedNodes = renameExtraNodes(data.nodes || [], renameOpts);
+      const nodeDetails = renamedNodes.map(uri => ({ proto: (uri.split("://")[0] || "node").toLowerCase(), name: extractNodeDisplayName(uri), uri }));
+      const sources = formatExtraSources(data.sources, renameOpts);
       return jsonResponse({
         success: Boolean(data.configured && !data.error && renamedNodes.length > 0) || Boolean(data.configured && data.isYaml && !data.error),
-        id: data.id,
-        configured: data.configured,
-        name: data.name,
-        targetUrl: data.targetUrl,
-        sourceDate: data.sourceDate,
-        isToday: data.isToday,
-        isTodayLocked: data.isTodayLocked,
+        id: data.id, configured: data.configured, name: data.name, targetUrl: data.targetUrl,
+        sourceDate: data.sourceDate, isToday: data.isToday, isTodayLocked: data.isTodayLocked,
         isYaml: data.isYaml, uaUsed: data.uaUsed, scheduleEnabled: data.scheduleEnabled, userinfo: data.userinfo,
-        statusMsg: data.statusMsg,
-        error: data.error || "",
-        timing: {
-          lastRequestTimeStr: data.lastRequestTimeStr,
-          nextRequestTimeStr: data.nextRequestTimeStr,
-          countdownSeconds: data.countdownSeconds
-        },
-        nodes: renamedNodes,
-        nodeDetails
+        statusMsg: data.statusMsg, error: data.error || "",
+        timing: { lastRequestTimeStr: data.lastRequestTimeStr, nextRequestTimeStr: data.nextRequestTimeStr, countdownSeconds: data.countdownSeconds },
+        nodes: renamedNodes, nodeDetails, sources
       }, 200, { "Cache-Control": "no-store" });
     } catch (err) {
       return jsonResponse({ success: false, error: "预览异常: " + err.message }, 500);
@@ -181,6 +172,8 @@ export async function handleExtraSubRequest({ request, url, pathname, searchPara
     }
   }
 
+  const rawSrcIdx = searchParams.get("source_idx");
+  const reqSrcIdx = rawSrcIdx !== null && rawSrcIdx !== "" && !Number.isNaN(Number(rawSrcIdx)) ? Number(rawSrcIdx) : null;
   const extraData = await resolveExtraSubscription({
     requestedId: routeId,
     requestedUrl: searchParams.get("extra_url") || searchParams.get("url") || searchParams.get("source") || "",
@@ -188,7 +181,7 @@ export async function handleExtraSubRequest({ request, url, pathname, searchPara
     requestedMode: searchParams.get("extra_mode") || "", requestedTime: searchParams.get("extra_time") || "",
     requestedSchedule: searchParams.get("extra_schedule"),
     requestedFirstName: searchParams.get("first_name"), requestedPrefix: searchParams.get("prefix"),
-    forceRefresh: exForce, triggerSource: "独立订阅拉取触发", env, ctx
+    requestedSourceIdx: reqSrcIdx, forceRefresh: exForce, triggerSource: "独立订阅拉取触发", env, ctx
   });
   if (!extraData.configured) return new Response("尚未配置独立订阅地址 (EXTRA_SUB_URL)", { status: 400, headers: { "Content-Type": "text/plain; charset=utf-8" } });
   if (extraData.error && !extraData.rawContent) return new Response(`Error: ${extraData.error}`, { status: 502, headers: { "Content-Type": "text/plain; charset=utf-8" } });
@@ -259,12 +252,14 @@ export async function buildExtraDashboardViews({ baseUrl, authToken, searchParam
       if (applyOverride && searchParams.get("extra_prefix")) exQuery.push(`prefix=${encodeURIComponent(searchParams.get("extra_prefix"))}`);
       const exQs = exQuery.length ? `?${exQuery.join("&")}` : "";
       const exB64Qs = exQuery.length ? `?b64=1&${exQuery.join("&")}` : "?b64=1";
-      const renamedNodes = renameExtraNodes(exData.nodes || [], { firstName: exData.firstName, prefix: exData.prefix, sourceDate: exData.sourceDate });
+      const renameOpts = { firstName: exData.firstName, prefix: exData.prefix, sourceDate: exData.sourceDate };
+      const renamedNodes = renameExtraNodes(exData.nodes || [], renameOpts);
       const nodeDetails = renamedNodes.map(uri => ({ proto: (uri.split("://")[0] || "node").toLowerCase(), name: extractNodeDisplayName(uri), uri }));
+      const sources = formatExtraSources(exData.sources, renameOpts);
       const pathBase = `${baseUrl}/extra/${encodeURIComponent(cfg.id)}`;
-      return { ...exData, nodes: renamedNodes, nodeDetails, clashUrl: `${pathBase}/clash${exQs}`, b64Url: `${pathBase}/sub${exB64Qs}`, subUrl: `${pathBase}/sub${exQs}` };
+      return { ...exData, nodes: renamedNodes, nodeDetails, sources, clashUrl: `${pathBase}/clash${exQs}`, b64Url: `${pathBase}/sub${exB64Qs}`, subUrl: `${pathBase}/sub${exQs}` };
     } catch (exErr) {
-      return { id: cfg.id, name: cfg.name, fromEnv: cfg.fromEnv, configured: false, nodes: [], nodeDetails: [], error: exErr.message, statusMsg: "该订阅加载异常，其他订阅不受影响" };
+      return { id: cfg.id, name: cfg.name, fromEnv: cfg.fromEnv, configured: false, nodes: [], nodeDetails: [], sources: [], error: exErr.message, statusMsg: "该订阅加载异常，其他订阅不受影响" };
     }
   }));
 }

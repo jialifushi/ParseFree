@@ -4,7 +4,7 @@ import { parseSubscription } from "../src/parser.js";
 import { renameExtraNodes } from "../src/renamer.js";
 import { parseTimeHm, computeDailyTargetMeta, parseSubscriptionUserinfo, formatDate, getBeijingDate } from "../src/utils.js";
 import { applyDateTemplate, handleExtraScheduledTask, handleAllExtraScheduledTasks } from "../src/extra-sub.js";
-import { listExtraConfigs } from "../src/extra-registry.js";
+import { listExtraConfigs, parseExtraUrlLines } from "../src/extra-registry.js";
 import { buildExtraDashboardViews } from "../src/api.js";
 import { renderDashboardHtml } from "../src/ui.js";
 import vm from "vm";
@@ -307,9 +307,48 @@ async function runExtraTests() {
       isToday: true, mode: "auto", type: "clash", extraViews: views, activeTab: "sub-2"
     });
     assert(html.includes("HOS WARP") && html.includes("备用WARP") && html.includes("batchImportBox") && html.includes("addExtraTab"));
+    assert(html.includes("<textarea") && html.includes("extraSourceTabs") && html.includes("selectExtraSource") && html.includes("updateExtraUrlCount"));
     const sm = html.match(/<script>([\s\S]*?)<\/script>/);
     assert(sm, "页面应包含内联 script");
     new vm.Script(sm[1]);
+
+    // 8. 单订阅框多行粘贴多条链接解析、并发拉取、部分失败隔离与 source_idx 切换
+    const parsedLines = parseExtraUrlLines("https://meta.test/{YYYYMMDD}.yaml\n\n备用WARP|https://clash-ua-only.test/sub?token=20250101abc\nhttps://meta.test/{YYYYMMDD}.yaml");
+    assert.strictEqual(parsedLines.length, 2, "应自动忽略空行并去重");
+    assert.strictEqual(parsedLines[1].label, "备用WARP");
+
+    const multiUrlPreview = await worker.fetch(new Request("http://localhost/api/extra-preview", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id: "local-multi",
+        name: "合集订阅",
+        url: "https://meta.test/{YYYYMMDD}.yaml\n备用WARP|https://clash-ua-only.test/sub?token=20250101abc"
+      })
+    }), multiEnv, wm.ctx);
+    const muJson = await multiUrlPreview.json();
+    assert.strictEqual(muJson.success, true);
+    assert.strictEqual(muJson.sources.length, 2);
+    assert.strictEqual(muJson.sources[0].nodeCount, 4);
+    assert.strictEqual(muJson.sources[1].nodeCount, 1);
+    assert.strictEqual(muJson.sources[1].label, "备用WARP");
+    assert.strictEqual(muJson.nodes.length, 5);
+
+    const partialFailRes = await worker.fetch(new Request("http://localhost/api/extra-preview", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id: "local-partial",
+        url: "https://clash-ua-only.test/sub?token=20250101abc\n坏链|https://always-403.test/sub?token=abc"
+      })
+    }), multiEnv, wm.ctx);
+    const pfJson = await partialFailRes.json();
+    assert.strictEqual(pfJson.success, true, "单条失败不影响整体成功");
+    assert.strictEqual(pfJson.sources[0].nodeCount, 1);
+    assert(pfJson.sources[1].error.includes("HTTP 403"));
+
+    const pickSrcRes = await worker.fetch(new Request("http://localhost/extra/sub-1/sub?source_idx=1&extra_url=" + encodeURIComponent("https://meta.test/{YYYYMMDD}.yaml\nhttps://clash-ua-only.test/sub?token=20250101abc")), multiEnv, wm.ctx);
+    const pickText = await pickSrcRes.text();
+    assert(pickText.includes("WARP-1") && !pickText.includes("香港 Reality 01"), "source_idx=1 应仅输出第 2 条链接节点");
+    console.log("8. ✓ 单订阅多行多链接解析、并发拉取、部分失败隔离与明细切换校验通过");
 
     const rMultiDist = await distWorkerModule.fetch(new Request("http://localhost/extra/sub-2/sub?b64=1"), multiEnv, wm.ctx);
     const rMultiRoot = await rootWorkerModule.fetch(new Request("http://localhost/extra/sub-2/sub?b64=1"), multiEnv, wm.ctx);

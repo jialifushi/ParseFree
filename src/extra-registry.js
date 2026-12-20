@@ -128,3 +128,35 @@ export function findExtraConfigById(id = "", env = {}, savedConfig = {}) {
   const mapped = /^\d+$/.test(raw) ? `sub-${raw}` : raw;
   return list.find(it => it.id.toLowerCase() === raw || it.id.toLowerCase() === mapped) || list[0];
 }
+
+/**
+ * 按换行解析多条订阅链接地址（兼容 "名称|https://..."、"名称 https://..." 与纯 URL，自动去重）
+ */
+export function parseExtraUrlLines(rawUrl = "") {
+  const lines = String(rawUrl || "").split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const items = [];
+  const seen = new Set();
+  for (const line of lines) {
+    let customLabel = "", url = "";
+    if (line.includes("|")) {
+      const parts = line.split("|");
+      customLabel = parts[0].trim();
+      url = parts.slice(1).join("|").trim();
+    } else {
+      const m = line.match(/https?:\/\/\S+/i);
+      if (m) {
+        url = m[0].trim();
+        customLabel = line.replace(m[0], "").trim();
+      }
+    }
+    if (!/^https?:\/\/\S+/i.test(url) || seen.has(url)) continue;
+    seen.add(url);
+    const index = items.length;
+    let label = customLabel;
+    if (!label) {
+      try { label = `链接 ${index + 1} · ${new URL(url).hostname}`; } catch (e) { label = `链接 ${index + 1}`; }
+    }
+    items.push({ index, label, url });
+  }
+  return items;
+}
