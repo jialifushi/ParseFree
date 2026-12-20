@@ -90,12 +90,10 @@ export async function handleApiRequest({ request, pathname, searchParams, env, c
         requestedUa: bodyJson.uaMode || searchParams.get("ua") || searchParams.get("extra_ua") || "",
         requestedMode: bodyJson.dateMode || searchParams.get("mode") || searchParams.get("extra_mode") || "",
         requestedTime: bodyJson.scheduleTime || searchParams.get("time") || searchParams.get("extra_time") || "",
-        requestedFirstName: firstName,
-        requestedPrefix: prefix,
+        requestedSchedule: bodyJson.scheduleEnabled !== undefined ? bodyJson.scheduleEnabled : searchParams.get("extra_schedule"),
+        requestedFirstName: firstName, requestedPrefix: prefix,
         forceRefresh: bodyJson.forceRefresh !== undefined ? Boolean(bodyJson.forceRefresh) : true,
-        triggerSource: "控制台测试",
-        env,
-        ctx
+        triggerSource: "手动拉取预览", env, ctx
       });
       const renamedNodes = renameExtraNodes(data.nodes || [], {
         firstName: data.firstName,
@@ -115,9 +113,7 @@ export async function handleApiRequest({ request, pathname, searchParams, env, c
         sourceDate: data.sourceDate,
         isToday: data.isToday,
         isTodayLocked: data.isTodayLocked,
-        isYaml: data.isYaml,
-        uaUsed: data.uaUsed,
-        userinfo: data.userinfo,
+        isYaml: data.isYaml, uaUsed: data.uaUsed, scheduleEnabled: data.scheduleEnabled, userinfo: data.userinfo,
         statusMsg: data.statusMsg,
         error: data.error || "",
         timing: {
@@ -169,7 +165,7 @@ export async function handleExtraSubRequest({ request, url, pathname, searchPara
     const exCached = await cache.match(exCacheKey);
     if (exCached) {
       scheduleExtraClientPush({
-        ctx, env, subName: decodeURIComponent(exCached.headers.get("X-Extra-Name") || "独立定时订阅"),
+        ctx, env, subName: decodeURIComponent(exCached.headers.get("X-Extra-Name") || "HOS WARP"),
         clientUa, clientIp, region, formatLabel: decodeURIComponent(exCached.headers.get("X-Extra-Format") || "订阅"),
         nodeCount: Number(exCached.headers.get("X-Total-Nodes")) || 0, sourceDate: decodeURIComponent(exCached.headers.get("X-Source-Date") || "")
       });
@@ -183,6 +179,7 @@ export async function handleExtraSubRequest({ request, url, pathname, searchPara
     requestedUrl: searchParams.get("extra_url") || searchParams.get("url") || searchParams.get("source") || "",
     requestedName: searchParams.get("extra_name") || "", requestedUa: searchParams.get("extra_ua") || "",
     requestedMode: searchParams.get("extra_mode") || "", requestedTime: searchParams.get("extra_time") || "",
+    requestedSchedule: searchParams.get("extra_schedule"),
     requestedFirstName: searchParams.get("first_name"), requestedPrefix: searchParams.get("prefix"),
     forceRefresh: exForce, triggerSource: "独立订阅拉取触发", env, ctx
   });
@@ -207,7 +204,7 @@ export async function handleExtraSubRequest({ request, url, pathname, searchPara
     "Pragma": "no-cache", "Expires": "0", "Access-Control-Allow-Origin": "*", "Profile-Update-Interval": "6",
     "Content-Disposition": `attachment; filename="ParseFree_Extra_${extraData.sourceDate || "sub"}.${wantClash && extraData.isYaml ? "yaml" : "txt"}"`,
     "X-Total-Nodes": String(outNodeCount), "X-Source-Date": encodeURIComponent(String(extraData.sourceDate || "")),
-    "X-Extra-Name": encodeURIComponent(String(extraData.name || "独立定时订阅")), "X-Extra-Format": encodeURIComponent(formatLabel)
+    "X-Extra-Name": encodeURIComponent(String(extraData.name || "HOS WARP")), "X-Extra-Format": encodeURIComponent(formatLabel)
   };
   if (extraData.userinfoRaw) exHeaders["Subscription-Userinfo"] = extraData.userinfoRaw;
   if (ctx && typeof ctx.waitUntil === "function" && cache) {
@@ -224,11 +221,11 @@ export async function buildExtraDashboardView({ baseUrl, authToken, searchParams
   try {
     const reqExUrl = searchParams.get("extra_url") || "", reqExName = searchParams.get("extra_name") || "";
     const reqExUa = searchParams.get("extra_ua") || "", reqExMode = searchParams.get("extra_mode") || "";
-    const reqExTime = searchParams.get("extra_time") || "";
+    const reqExTime = searchParams.get("extra_time") || "", reqExSchedule = searchParams.get("extra_schedule");
     const reqExFirst = searchParams.get("extra_first_name"), reqExPrefix = searchParams.get("extra_prefix");
     const exData = await resolveExtraSubscription({
       requestedUrl: reqExUrl, requestedName: reqExName, requestedUa: reqExUa, requestedMode: reqExMode,
-      requestedTime: reqExTime, requestedFirstName: reqExFirst, requestedPrefix: reqExPrefix,
+      requestedTime: reqExTime, requestedSchedule: reqExSchedule, requestedFirstName: reqExFirst, requestedPrefix: reqExPrefix,
       forceRefresh: searchParams.get("extra_refresh") === "1", triggerSource: "控制台访问触发", env, ctx
     });
     const exQuery = [];
@@ -238,6 +235,7 @@ export async function buildExtraDashboardView({ baseUrl, authToken, searchParams
     if (reqExUa) exQuery.push(`extra_ua=${encodeURIComponent(reqExUa)}`);
     if (reqExMode) exQuery.push(`extra_mode=${encodeURIComponent(reqExMode)}`);
     if (reqExTime) exQuery.push(`extra_time=${encodeURIComponent(reqExTime)}`);
+    if (reqExSchedule !== null && reqExSchedule !== "") exQuery.push(`extra_schedule=${encodeURIComponent(reqExSchedule)}`);
     if (reqExFirst) exQuery.push(`first_name=${encodeURIComponent(reqExFirst)}`);
     if (reqExPrefix) exQuery.push(`prefix=${encodeURIComponent(reqExPrefix)}`);
     const exQs = exQuery.length ? `?${exQuery.join("&")}` : "";

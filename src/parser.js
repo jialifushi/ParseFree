@@ -215,8 +215,8 @@ export function parseSubscription(rawContent) {
     return uris;
   }
 
-  // B. 尝试检测是否为直接的 URI 列表 (过滤 STATUS=/REMARKS= 等说明行)
-  const uriReg = /^(vmess|vless|ss|ssr|trojan|anytls|hysteria2?|hy2|tuic):\/\//i;
+  // B. 尝试检测是否为直接的 URI 列表 (兼容 WARP / WireGuard / MASQUE / SOCKS5 等协议)
+  const uriReg = /^(vmess|vless|ss|ssr|trojan|anytls|hysteria2?|hy2|tuic|wg|wireguard|masque|warp|socks5?):\/\//i;
   const uriLines = trimmed.split(/\r?\n/).map(l => l.trim()).filter(l => uriReg.test(l));
   if (uriLines.length > 0) {
     return uriLines;

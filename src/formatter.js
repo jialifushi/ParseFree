@@ -105,5 +105,23 @@ export function proxyToUri(p) {
     return `tuic://${p.uuid}:${encodeURIComponent(p.password)}@${p.server}:${p.port}?${q}#${encodedName}`;
   }
 
+  // 8. WireGuard / WARP 协议
+  if (type === "wireguard" || type === "wg") {
+    const addr = [p.ip, p.ipv6].filter(Boolean).join(",");
+    const reserved = Array.isArray(p.reserved) ? p.reserved.join(",") : (p.reserved || "");
+    const q = buildQuery([
+      ["publickey", p["public-key"] || p.publicKey || ""],
+      ["address", addr], ["mtu", p.mtu || ""], ["reserved", reserved]
+    ]);
+    const priv = encodeURIComponent(p["private-key"] || p.privateKey || "");
+    return `wireguard://${priv}@${p.server}:${p.port}${q ? "?" + q : ""}#${encodedName}`;
+  }
+
+  // 9. SOCKS5 协议
+  if (type === "socks5" || type === "socks") {
+    const auth = p.username ? `${encodeURIComponent(p.username)}:${encodeURIComponent(p.password || "")}@` : "";
+    return `socks5://${auth}${p.server}:${p.port}#${encodedName}`;
+  }
+
   return null;
 }

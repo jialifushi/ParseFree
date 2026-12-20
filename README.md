@@ -192,13 +192,16 @@ npm run deploy
 ### 2. Cloudflare 环境变量清单
 | 变量名 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `EXTRA_SUB_URL` | 空 | 独立订阅地址（支持带日期链接或 `{YYYYMMDD}` 模板） |
-| `EXTRA_SUB_NAME` | `独立定时订阅` | 订阅名称（用于控制台与 Bark 通知区分） |
-| `EXTRA_SUB_TIME` | `21:30` | 每日定时拉取时间（北京时间 `HH:mm`） |
-| `EXTRA_SUB_UA` | `auto` | UA 模式：`auto` / `mihomo` / `shadowrocket` |
-| `EXTRA_SUB_MODE` | `auto` | 日期模式：`auto`（自动递增+7天回退） / `fixed`（固定地址） |
+| `EXTRA_SUB_URL` | 空 | 独立订阅地址（支持 `https://.../sub?token=...`、带日期链接或 `{YYYYMMDD}` 模板） |
+| `EXTRA_SUB_NAME` | `HOS WARP` | 订阅名称（用于控制台与 Bark 通知区分） |
+| `EXTRA_SCHEDULE_ENABLED` | `1` | 是否开启每日定时拉取（`0` 为取消定时，仅手动拉取） |
+| `EXTRA_SUB_TIME` | `21:30` | 每日定时拉取时间（北京时间 `HH:mm`；填 `off`/`manual` 也可取消定时） |
+| `EXTRA_SUB_UA` | `auto` | UA 模式：`auto`（`clash-verge/mihomo` → `Shadowrocket` → `ClashMeta`）/ `mihomo` / `shadowrocket` |
+| `EXTRA_SUB_MODE` | `auto` | 日期模式：`auto`（自动递增路径日期+7天回退，不改动 `?token=`） / `fixed`（固定地址） |
 | `EXTRA_FIRST_NODE_NAME` | 空 | 可选：自定义首节点名称（留空保持原名） |
 | `EXTRA_NODE_PREFIX` | 空 | 可选：自定义普通节点前缀（留空保持原名） |
+
+- **协议兼容**：除 `VMess` / `VLESS Reality` / `Hysteria2` / `Trojan` / `TUIC` / `AnyTLS` / `SS` 外，现已完整支持 `WARP` / `WireGuard` (`wg://`, `wireguard://`, Clash `type: wireguard`)、`MASQUE`、`SOCKS5` 与 URL-safe / 换行 / 缺省 `=` 的 Base64 订阅解码。
 
 ---
 

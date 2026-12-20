@@ -17,14 +17,17 @@ export function toBase64(str) {
 }
 
 export function fromBase64(str) {
+  let clean = String(str || "").replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
+  const pad = clean.length % 4;
+  if (pad) clean += "=".repeat(4 - pad);
   if (typeof atob === "function") {
     try {
-      return decodeURIComponent(escape(atob(str)));
+      return decodeURIComponent(escape(atob(clean)));
     } catch (e) {
-      return atob(str);
+      return atob(clean);
     }
   }
-  return Buffer.from(str, "base64").toString("utf-8");
+  return Buffer.from(clean, "base64").toString("utf-8");
 }
 
 /**
@@ -104,7 +107,11 @@ export function computeTimingMeta({
  * 解析 HH:mm 格式时间字符串，无效时默认回退为 21:30
  */
 export function parseTimeHm(timeStr = "21:30") {
-  const m = String(timeStr || "").trim().match(/^(\d{1,2}):(\d{1,2})$/);
+  const s = String(timeStr || "").trim().toLowerCase();
+  if (s === "off" || s === "manual" || s === "none") {
+    return { hour: 21, minute: 30, normalized: "21:30" };
+  }
+  const m = s.match(/^(\d{1,2}):(\d{1,2})$/);
   if (m) {
     const hour = Number(m[1]);
     const minute = Number(m[2]);

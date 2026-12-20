@@ -71,6 +71,7 @@ async function runExtraTests() {
   assert.strictEqual(applyDateTemplate("https://ex.com/{YYYY}/{MM}/{DD}.yaml", d), "https://ex.com/2026/12/20.yaml");
   assert.strictEqual(applyDateTemplate("https://ex.com/20261101-clash.yaml", d), "https://ex.com/20261220-clash.yaml");
   assert.strictEqual(applyDateTemplate("https://ex.com/2026-11-01/meta.yaml", d), "https://ex.com/2026-12-20/meta.yaml");
+  assert.strictEqual(applyDateTemplate("https://ex.com/sub?token=20250101abc", d), "https://ex.com/sub?token=20250101abc", "不能篡改 query token 中的日期数字");
   assert.strictEqual(applyDateTemplate("https://ex.com/20261101-clash.yaml", d, "fixed"), "https://ex.com/20261101-clash.yaml");
   assert.deepStrictEqual(parseTimeHm("bad"), { hour: 21, minute: 30, normalized: "21:30" });
   const beforeTarget = computeDailyTargetMeta({ targetTimeStr: "21:30", nowMs: Date.UTC(2026, 11, 20, 10, 0, 0) }); // BJ 18:00
@@ -88,7 +89,15 @@ async function runExtraTests() {
   assert(parsed[1].startsWith("hysteria2://") && parsed[1].includes("obfs=salamander") && parsed[1].includes("obfs-password=obfspass") && parsed[1].includes("mport=20000-40000"));
   assert(parsed[2].startsWith("trojan://") && parsed[2].includes("type=ws") && parsed[2].includes("host=cdn.example.com") && parsed[2].includes("path=%2Fws"));
   assert(parsed[3].startsWith("ss://"));
-  console.log("2. ✓ Clash Meta YAML 增强协议与多行缩进数组解析通过");
+  // 2.1 WARP / WireGuard / URL-safe Base64 (无 padding + 换行) 解析
+  const wgRaw = "wg://privkey123@engage.cloudflareclient.com:2408?publickey=pub123#HOS%20WARP%2001\nwireguard://privkey456@162.159.192.1:2408#HOS%20WARP%2002";
+  const urlSafeNoPad = Buffer.from(wgRaw, "utf-8").toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const wgParsed = parseSubscription(urlSafeNoPad.slice(0, 20) + "\n" + urlSafeNoPad.slice(20));
+  assert.strictEqual(wgParsed.length, 2, "应兼容 URL-safe / 缺省 = / 换行的 Base64 WARP 节点");
+  const wgYaml = `proxies:\n  - name: "WARP-HK"\n    type: wireguard\n    server: 162.159.192.1\n    port: 2408\n    ip: 172.16.0.2\n    private-key: privabc\n    public-key: pubxyz\n    mtu: 1280\n    reserved: [1, 2, 3]`;
+  const wgYamlParsed = parseSubscription(wgYaml);
+  assert(wgYamlParsed.length === 1 && wgYamlParsed[0].startsWith("wireguard://") && wgYamlParsed[0].includes("reserved=1%2C2%2C3"));
+  console.log("2. ✓ Clash Meta YAML、WARP/WireGuard 与 URL-safe Base64 解析通过");
 
   // 3. 默认保留原始名称 vs 可选改名
   const keepNames = renameExtraNodes(parsed, { firstName: "", prefix: "", sourceDate: "20261220" });
@@ -113,6 +122,13 @@ async function runExtraTests() {
       return new Response(Buffer.from(parsed.join("\n")).toString("base64"), {
         status: 200, headers: { "subscription-userinfo": "upload=0; download=1073741824; total=5368709120; expire=0" }
       });
+    }
+    if (u.includes("clash-ua-only.test")) {
+      if (!ua.toLowerCase().includes("clash")) return new Response("<!DOCTYPE html>denied", { status: 403 });
+      return new Response(Buffer.from("wireguard://priv@162.159.192.1:2408#WARP-1").toString("base64"), { status: 200 });
+    }
+    if (u.includes("always-403.test")) {
+      return new Response("forbidden", { status: 403 });
     }
     if (u.includes("meta.test")) {
       return new Response(SAMPLE_META_YAML, {
@@ -172,7 +188,39 @@ async function runExtraTests() {
     const srJson = await resSr.json();
     assert.strictEqual(srJson.success, true);
     assert.strictEqual(srJson.uaUsed, "shadowrocket");
-    console.log("4. ✓ Preview API、YAML 原样透传、Base64 输出与 UA 自适应降级通过");
+
+    // 4.5 严格校验 clash UA 命中、取消定时手动模式与 403 诊断信息
+    const wClashUa = makeWaitUntil();
+    const resClashUa = await worker.fetch(new Request("http://localhost/api/extra-preview", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: "https://clash-ua-only.test/sub?token=20250101abc", scheduleEnabled: false })
+    }), env, wClashUa.ctx);
+    await wClashUa.flush();
+    const clashUaJson = await resClashUa.json();
+    assert.strictEqual(clashUaJson.success, true);
+    assert.strictEqual(clashUaJson.uaUsed, "mihomo");
+    assert.strictEqual(clashUaJson.scheduleEnabled, false);
+    assert(clashUaJson.timing.nextRequestTimeStr.includes("已取消定时"));
+
+    const manualSkip = await handleExtraScheduledTask({ ...env, EXTRA_SCHEDULE_ENABLED: "0" }, wClashUa.ctx);
+    assert.strictEqual(manualSkip.skipped, true);
+    assert.strictEqual(manualSkip.manualOnly, true);
+
+    const res403 = await worker.fetch(new Request("http://localhost/api/extra-preview", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: "https://always-403.test/sub?token=abc" })
+    }), env, wClashUa.ctx);
+    const json403 = await res403.json();
+    assert.strictEqual(json403.success, false);
+    assert(json403.error.includes("HTTP 403"), "失败诊断应包含真实 HTTP 状态码");
+
+    const defaultEnvRes = await worker.fetch(new Request("http://localhost/api/extra-preview", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: "https://meta.test/{YYYYMMDD}.yaml" })
+    }), { BARK_SERVER: "https://bark.test", BARK_KEY: "shared-bark-key" }, wClashUa.ctx);
+    const defaultEnvJson = await defaultEnvRes.json();
+    assert.strictEqual(defaultEnvJson.name, "HOS WARP", "默认订阅名称应为 HOS WARP");
+    console.log("4. ✓ Preview、YAML透传、Base64、UA降级/clash命中、HOS WARP手动模式与403诊断通过");
 
     // 5. 定时调度与 Bark 复用/分组校验
     const w5 = makeWaitUntil();

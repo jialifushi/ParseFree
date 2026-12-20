@@ -190,7 +190,7 @@ export async function sendClientFetchPush({
  * 发送独立订阅每日更新成功通知（复用现有 Bark 配置）
  */
 export async function sendExtraSuccessPush({
-  subName = "独立定时订阅", todayStr = "", nodeCount = 0, formatLabel = "YAML",
+  subName = "HOS WARP", todayStr = "", nodeCount = 0, formatLabel = "YAML",
   userinfoText = "", triggerSource = "每日定时(21:30)", env, savedConfig
 }) {
   const cfg = getBarkConfig(env, savedConfig);
@@ -209,7 +209,7 @@ export async function sendExtraSuccessPush({
  * 发送独立订阅未更新告警通知（复用现有 Bark 配置）
  */
 export async function sendExtraAlertPush({
-  subName = "独立定时订阅", todayStr = "", fallbackDate = "",
+  subName = "HOS WARP", todayStr = "", fallbackDate = "",
   scheduleTime = "21:30", errorMsg = "", env, savedConfig
 }) {
   const cfg = getBarkConfig(env, savedConfig);
@@ -228,7 +228,7 @@ export async function sendExtraAlertPush({
  * 发送独立订阅设备拉取审计通知（复用现有 Bark 配置，独立分组与5分钟防抖）
  */
 export async function sendExtraClientFetchPush({
-  subName = "独立定时订阅", clientUa = "", clientIp = "", region = "",
+  subName = "HOS WARP", clientUa = "", clientIp = "", region = "",
   format = "Mihomo YAML", nodeCount = 0, sourceDate = "", env, savedConfig
 }) {
   const cfg = getBarkConfig(env, savedConfig);
