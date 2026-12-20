@@ -89,20 +89,29 @@ export async function handleApiRequest({ request, pathname, searchParams, env, c
   // 3. 独立订阅即时拉取测试与节点明细预览 API
   if (pathname === "/api/extra-preview") {
     try {
-      let bodyJson = {};
-      if (request.method === "POST") bodyJson = await request.json().catch(() => ({}));
-      const firstName = bodyJson.firstName !== undefined ? bodyJson.firstName : searchParams.get("first_name");
-      const prefix = bodyJson.prefix !== undefined ? bodyJson.prefix : searchParams.get("prefix");
+      const isPost = request.method === "POST";
+      const bodyJson = isPost ? await request.json().catch(() => ({})) : {};
+      const pickParam = (bodyKey, ...queryKeys) => {
+        if (isPost) return bodyJson[bodyKey] !== undefined ? bodyJson[bodyKey] : "";
+        for (const k of queryKeys) {
+          const val = searchParams.get(k);
+          if (val !== null && val !== undefined) return val;
+        }
+        return "";
+      };
+      const firstName = isPost ? (bodyJson.firstName !== undefined ? bodyJson.firstName : null) : searchParams.get("first_name");
+      const prefix = isPost ? (bodyJson.prefix !== undefined ? bodyJson.prefix : null) : searchParams.get("prefix");
+      const schedVal = isPost ? (bodyJson.scheduleEnabled !== undefined ? bodyJson.scheduleEnabled : null) : searchParams.get("extra_schedule");
       const data = await resolveExtraSubscription({
-        requestedId: bodyJson.id || searchParams.get("id") || "",
-        requestedUrl: bodyJson.url || searchParams.get("url") || searchParams.get("extra_url") || "",
-        requestedName: bodyJson.name || searchParams.get("name") || searchParams.get("extra_name") || "",
-        requestedUa: bodyJson.uaMode || searchParams.get("ua") || searchParams.get("extra_ua") || "",
-        requestedMode: bodyJson.dateMode || searchParams.get("mode") || searchParams.get("extra_mode") || "",
-        requestedTime: bodyJson.scheduleTime || searchParams.get("time") || searchParams.get("extra_time") || "",
-        requestedSchedule: bodyJson.scheduleEnabled !== undefined ? bodyJson.scheduleEnabled : searchParams.get("extra_schedule"),
+        requestedId: pickParam("id", "id"),
+        requestedUrl: pickParam("url", "url", "extra_url"),
+        requestedName: pickParam("name", "name", "extra_name"),
+        requestedUa: pickParam("uaMode", "ua", "extra_ua"),
+        requestedMode: pickParam("dateMode", "mode", "extra_mode"),
+        requestedTime: pickParam("scheduleTime", "time", "extra_time"),
+        requestedSchedule: schedVal,
         requestedFirstName: firstName, requestedPrefix: prefix,
-        forceRefresh: bodyJson.forceRefresh !== undefined ? Boolean(bodyJson.forceRefresh) : true,
+        forceRefresh: isPost ? (bodyJson.forceRefresh !== undefined ? Boolean(bodyJson.forceRefresh) : true) : true,
         triggerSource: "手动拉取预览", env, ctx
       });
       const renameOpts = { firstName: data.firstName, prefix: data.prefix, sourceDate: data.sourceDate };
@@ -222,7 +231,9 @@ export async function buildExtraDashboardViews({ baseUrl, authToken, searchParam
   const configs = listExtraConfigs(env, savedConfig);
   const reqExUrl = searchParams.get("extra_url") || "";
   const targetTab = searchParams.get("tab") || "";
-  const overrideId = reqExUrl ? (configs.find(c => c.id === targetTab)?.id || configs[0].id) : "";
+  const isLocalTab = Boolean(targetTab && targetTab.startsWith("local-"));
+  const matchedEnv = configs.find(c => c.id === targetTab);
+  const overrideId = reqExUrl && !isLocalTab ? (matchedEnv ? matchedEnv.id : ((!targetTab || targetTab === "extra") ? configs[0].id : "")) : "";
 
   return Promise.all(configs.map(async cfg => {
     try {

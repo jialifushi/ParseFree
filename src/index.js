@@ -118,6 +118,14 @@ export default {
           nodes = nodes.filter(n => decodeURIComponent(n).toLowerCase().includes(kw));
         }
       }
+      const renamedProviderSources = data.isDisabled ? [] : (data.providerSources || []).map(s => {
+        let srcNodes = processAndRenameNodes(Array.isArray(s.nodes) ? s.nodes : [], { firstName, prefix, sourceDate: s.date || data.sourceDate });
+        if (filterKeyword) {
+          const kw = filterKeyword.toLowerCase();
+          srcNodes = srcNodes.filter(n => { try { return decodeURIComponent(n).toLowerCase().includes(kw); } catch (e) { return n.toLowerCase().includes(kw); } });
+        }
+        return { ...s, nodes: srcNodes, nodeCount: srcNodes.length };
+      });
 
       // 7. 客户端请求 -> 输出纯文本节点列表或 Base64 订阅
       if (isClientRequest) {
@@ -192,7 +200,7 @@ export default {
         provider: data.provider || "all",
         selectedProviders: Array.isArray(data.selectedProviders) ? data.selectedProviders : ["datiya", "v2clash"],
         isDisabled: Boolean(data.isDisabled),
-        providerSources: data.providerSources || [],
+        providerSources: renamedProviderSources,
         extraViews,
         activeTab
       });

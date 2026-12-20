@@ -72,9 +72,11 @@ export function renderExtraTabHtml(extraViews = [], activeTab = "main") {
   const prefix = extraView.prefix || "";
   const nodes = Array.isArray(extraView.nodes) ? extraView.nodes : [];
   const sources = Array.isArray(extraView.sources) ? extraView.sources : [];
-  const sourceTabsHtml = sources.length > 1
-    ? `<button type="button" class="btn btn-primary" style="padding:4px 10px;font-size:12px;" onclick="selectExtraSource(-1)">全部合并 (${nodes.length})</button>`
-      + sources.map((src, i) => `<button type="button" class="btn btn-default" style="padding:4px 10px;font-size:12px;${src.error && !src.nodeCount ? "color:#f56c6c;border-color:#fbc4c4;" : ""}" title="${escapeHtmlAttr(src.urlTemplate || "")}" onclick="selectExtraSource(${i})">${escapeHtmlAttr(src.label || `链接 ${i + 1}`)} (${src.error && !src.nodeCount ? "失败" : (src.nodeCount || 0)})</button>`).join("")
+  const initialSource = sources.length > 0 ? sources[0] : null;
+  const previewNodes = initialSource ? (Array.isArray(initialSource.nodes) ? initialSource.nodes : []) : nodes;
+  const previewTitleSuffix = initialSource ? ` · ${initialSource.label || "链接 1"}` : "";
+  const sourceTabsHtml = sources.length > 0
+    ? sources.map((src, i) => `<button type="button" class="${i === 0 ? "btn btn-primary" : "btn btn-default"}" style="padding:4px 10px;font-size:12px;${i !== 0 && src.error && !src.nodeCount ? "color:#f56c6c;border-color:#fbc4c4;" : ""}" title="${escapeHtmlAttr(src.urlTemplate || "")}" onclick="selectExtraSource(${i})">${escapeHtmlAttr(src.label || `链接 ${i + 1}`)} (${src.error && !src.nodeCount ? "失败" : (src.nodeCount || 0)})</button>`).join("")
     : "";
   const configured = Boolean(extraView.configured);
   const isToday = Boolean(extraView.isToday);
@@ -90,9 +92,9 @@ export function renderExtraTabHtml(extraViews = [], activeTab = "main") {
   const clashUrl = extraView.clashUrl || "";
   const b64Url = extraView.b64Url || "";
   const subUrl = extraView.subUrl || "";
-  const protoSummary = buildProtoSummary(nodes);
+  const protoSummary = buildProtoSummary(previewNodes);
 
-  const nodeRowsHtml = nodes.length > 0 ? nodes.map(n => {
+  const nodeRowsHtml = previewNodes.length > 0 ? previewNodes.map(n => {
     const proto = (n.split("://")[0] || "node").toLowerCase();
     const displayName = extractNodeDisplayName(n);
     return `<div class="node-item" data-search="${escapeHtmlAttr((displayName + " " + proto).toLowerCase())}"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:3px;"><div style="font-family:sans-serif;font-weight:600;color:var(--el-text-primary);"><span class="tag ${getProtoTagClass(proto)}">${escapeHtmlAttr(proto.toUpperCase())}</span>${escapeHtmlAttr(displayName)}</div><button class="btn btn-default" style="padding:2px 8px;font-size:11px;flex:none;" onclick="copyText(this.dataset.uri)" data-uri="${escapeHtmlAttr(n)}">复制</button></div><div style="color:var(--el-text-secondary);font-size:11px;">${escapeHtmlAttr(n)}</div></div>`;
@@ -177,15 +179,15 @@ export function renderExtraTabHtml(extraViews = [], activeTab = "main") {
       <div style="margin-bottom:10px;"><div class="meta-label">1. Mihomo / Clash Meta / 小火箭 原样 YAML 订阅 (完整保留 WireGuard/AmneziaWG & MASQUE 参数)：</div><div class="input-group"><input type="text" class="input-control" readonly id="extraClashUrlInput" value="${escapeHtmlAttr(clashUrl)}"><button type="button" class="btn btn-primary" onclick="copyText(document.getElementById('extraClashUrlInput').value)">复制 Mihomo</button></div></div>
       <div style="margin-bottom:10px;"><div class="meta-label">2. 小火箭 Shadowrocket Base64 订阅：</div><div class="input-group"><input type="text" class="input-control" readonly id="extraB64UrlInput" value="${escapeHtmlAttr(b64Url)}"><button type="button" class="btn btn-default" onclick="copyText(document.getElementById('extraB64UrlInput').value)">复制 Base64</button></div></div>
       <div style="margin-bottom:10px;"><div class="meta-label">3. 通用明文节点订阅：</div><div class="input-group"><input type="text" class="input-control" readonly id="extraPlainUrlInput" value="${escapeHtmlAttr(subUrl)}"><button type="button" class="btn btn-default" onclick="copyText(document.getElementById('extraPlainUrlInput').value)">复制明文</button></div></div>
-      <button type="button" class="btn btn-default" id="extraCopyAllBtn" onclick="copyExtraNodes()">一键复制全部 ${nodes.length} 个当前订阅节点</button>
+      <button type="button" class="btn btn-default" id="extraCopyAllBtn" onclick="copyExtraNodes()">一键复制当前预览 ${previewNodes.length} 个节点</button>
     </div>
 
     <div class="card">
       <div class="card-title" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-        <span>节点明细预览 (<span id="extraListCount">${nodes.length}</span>)</span>
+        <span>节点明细预览<span id="extraListSourceName">${escapeHtmlAttr(previewTitleSuffix)}</span> (<span id="extraListCount">${previewNodes.length}</span>)</span>
         <span id="extraProtoSummary" style="font-size:12px;font-weight:400;color:var(--el-text-secondary);">${escapeHtmlAttr(protoSummary)}</span>
       </div>
-      <div id="extraSourceTabs" style="${sources.length > 1 ? "display:flex;" : "display:none;"}flex-wrap:wrap;gap:6px;margin-bottom:10px;">${sourceTabsHtml}</div>
+      <div id="extraSourceTabs" style="${sources.length > 0 ? "display:flex;" : "display:none;"}flex-wrap:wrap;gap:6px;margin-bottom:10px;">${sourceTabsHtml}</div>
       <div id="extraSourceMeta" style="display:none;font-size:12px;color:var(--el-text-secondary);margin-bottom:8px;padding:6px 10px;background:#f5f7fa;border:1px solid var(--el-border-light);border-radius:4px;word-break:break-all;"></div>
       <div style="margin-bottom:10px;"><input type="text" class="input-control" id="extraNodeFilter" placeholder="输入关键词或协议筛选节点（如 台湾 / masque / wireguard / vless）" oninput="filterExtraNodes()" style="width:100%;"></div>
       <div class="node-list" id="extraNodeList">${nodeRowsHtml}</div>

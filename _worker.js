@@ -1215,12 +1215,16 @@ function mergeMainSourceNodes(providerResults = []) {
   for (const r of providerResults) {
     if (!r || !r.ok || !r.content) continue;
     const parsed = parseSubscription(r.content);
-    let added = 0;
+    const srcNodes = [];
+    const srcSeen = new Set();
     for (const uri of parsed) {
+      if (!srcSeen.has(uri)) {
+        srcSeen.add(uri);
+        srcNodes.push(uri);
+      }
       if (!seen.has(uri)) {
         seen.add(uri);
         nodes.push(uri);
-        added++;
       }
     }
     providerSources.push({
@@ -1229,11 +1233,119 @@ function mergeMainSourceNodes(providerResults = []) {
       date: r.date,
       isToday: Boolean(r.isToday),
       targetUrl: r.targetUrl,
-      nodeCount: added,
-      rawCount: parsed.length
+      nodeCount: srcNodes.length,
+      rawCount: parsed.length,
+      nodes: srcNodes
     });
   }
   return { nodes, providerSources };
+}
+
+function escMainAttr(str = "") { return String(str).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+
+function getMainProtoTagClass(proto = "") {
+  const p = String(proto || "").toLowerCase();
+  if (p === "vmess") return "tag-vmess";
+  if (["ss", "ssr", "wg", "wireguard", "amneziawg", "awg", "warp"].includes(p)) return "tag-ss";
+  if (p === "anytls") return "tag-anytls";
+  if (["vless", "masque", "masq"].includes(p)) return "tag-vless";
+  if (p === "hysteria2" || p === "hy2") return "tag-hy2";
+  if (p === "trojan") return "tag-trojan";
+  return p === "tuic" ? "tag-tuic" : "tag-other";
+}
+
+function buildMainPreviewSources(nodes = [], providerSources = []) {
+  const list = Array.isArray(providerSources) ? providerSources : [];
+  if (list.length > 0) return list.map(s => { const sn = Array.isArray(s.nodes) ? s.nodes : []; return { id: s.id || "source", name: s.name || s.id || "免费源", date: s.date || "", isToday: Boolean(s.isToday), targetUrl: s.targetUrl || "", nodeCount: sn.length, nodes: sn }; });
+  const all = Array.isArray(nodes) ? nodes : [];
+  return all.length > 0 ? [{ id: "manual", name: "手动指定源", date: "", isToday: true, targetUrl: "", nodeCount: all.length, nodes: all }] : [];
+}
+
+/**
+ * 渲染主订阅「节点明细预览」卡片（按免费源独立切换，默认展示首个源）
+ */
+function renderMainNodePreviewCardHtml(nodes = [], providerSources = [], isDisabled = false) {
+  const sources = isDisabled ? [] : buildMainPreviewSources(nodes, providerSources);
+  const first = sources[0] || null;
+  const firstNodes = first ? first.nodes : [];
+  const tabsHtml = sources.length > 0
+    ? sources.map((s, i) => `<button type="button" class="${i === 0 ? "btn btn-primary" : "btn btn-default"}" data-main-src-idx="${i}" style="padding:4px 10px;font-size:12px;" onclick="selectMainSource(${i})">${escMainAttr(s.name)} (${s.nodeCount})</button>`).join("")
+    : "";
+  const metaHtml = first
+    ? `<strong>当前查看：</strong>${escMainAttr(first.name)}${first.date ? ` · 日期: ${escMainAttr(first.date)}${first.isToday ? " (今日)" : " (回退)"}` : ""}${first.targetUrl ? ` · 地址: <code>${escMainAttr(first.targetUrl)}</code>` : ""}`
+    : "";
+  const listHtml = firstNodes.length > 0
+    ? firstNodes.map(n => {
+      const proto = (n.split("://")[0] || "node").toLowerCase();
+      return `<div class="node-item" data-search="${escMainAttr(n.toLowerCase())}"><span class="tag ${getMainProtoTagClass(proto)}">${escMainAttr(proto.toUpperCase())}</span>${escMainAttr(n)}</div>`;
+    }).join("")
+    : `<div style="padding:24px;text-align:center;color:var(--el-text-secondary);font-size:13px;">${isDisabled ? "已取消拉取（未勾选任何免费订阅源）" : "当前源暂无可预览节点"}</div>`;
+
+  return `<div class="card">
+      <div class="card-title" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+        <span>节点明细预览<span id="mainActiveSourceName">${first ? ` · ${escMainAttr(first.name)}` : ""}</span> (<span id="mainListCount">${firstNodes.length}</span>)</span>
+        <button type="button" class="btn btn-default" id="mainCopySourceBtn" style="padding:4px 10px;font-size:12px;" onclick="copyMainActiveNodes()">复制当前源 ${firstNodes.length} 个节点</button>
+      </div>
+      <div id="mainSourceTabs" style="${sources.length > 0 ? "display:flex;" : "display:none;"}flex-wrap:wrap;gap:6px;margin-bottom:10px;">${tabsHtml}</div>
+      <div id="mainSourceMeta" style="${metaHtml ? "display:block;" : "display:none;"}font-size:12px;color:var(--el-text-secondary);margin-bottom:8px;padding:6px 10px;background:#f5f7fa;border:1px solid var(--el-border-light);border-radius:4px;word-break:break-all;">${metaHtml}</div>
+      <div style="margin-bottom:10px;"><input type="text" class="input-control" id="mainNodeFilter" placeholder="输入关键词或协议筛选当前免费源节点" oninput="filterMainNodes()" style="width:100%;"></div>
+      <div class="node-list" id="mainNodeList">${listHtml}</div>
+    </div>`;
+}
+
+/**
+ * 渲染主订阅按源切换节点明细的前端脚本
+ */
+function renderMainPreviewScript(nodes = [], providerSources = []) {
+  const safeSources = JSON.stringify(buildMainPreviewSources(nodes, providerSources)).replace(/</g, "\\u003c");
+  return `
+    const mainPreviewSources = ${safeSources};
+    let activeMainSourceIdx = 0;
+    const mainEscHtml = (s) => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    const mainProtoCls = (p) => ({ vmess: "tag-vmess", ss: "tag-ss", ssr: "tag-ss", wg: "tag-ss", wireguard: "tag-ss", amneziawg: "tag-ss", awg: "tag-ss", warp: "tag-ss", anytls: "tag-anytls", vless: "tag-vless", masque: "tag-vless", masq: "tag-vless", hysteria2: "tag-hy2", hy2: "tag-hy2", trojan: "tag-trojan", tuic: "tag-tuic" })[p] || "tag-other";
+    function filterMainNodes() {
+      const kw = (document.getElementById("mainNodeFilter")?.value || "").trim().toLowerCase();
+      document.querySelectorAll("#mainNodeList .node-item").forEach(el => {
+        el.style.display = (!kw || (el.dataset.search || "").includes(kw)) ? "block" : "none";
+      });
+    }
+    function renderMainNodesDom() {
+      const cur = mainPreviewSources[activeMainSourceIdx] || null;
+      const list = cur && Array.isArray(cur.nodes) ? cur.nodes : [];
+      const tabs = document.querySelectorAll("#mainSourceTabs button[data-main-src-idx]");
+      tabs.forEach(btn => { btn.className = Number(btn.dataset.mainSrcIdx) === activeMainSourceIdx ? "btn btn-primary" : "btn btn-default"; });
+      const nameEl = document.getElementById("mainActiveSourceName"); if (nameEl) nameEl.innerText = cur ? (" · " + cur.name) : "";
+      const cntEl = document.getElementById("mainListCount"); if (cntEl) cntEl.innerText = String(list.length);
+      const cpBtn = document.getElementById("mainCopySourceBtn"); if (cpBtn) cpBtn.innerText = "复制当前源 " + list.length + " 个节点";
+      const metaEl = document.getElementById("mainSourceMeta");
+      if (metaEl) {
+        if (cur) {
+          metaEl.style.display = "block";
+          metaEl.innerHTML = "<strong>当前查看：</strong>" + mainEscHtml(cur.name)
+            + (cur.date ? " · 日期: " + mainEscHtml(cur.date) + (cur.isToday ? " (今日)" : " (回退)") : "")
+            + (cur.targetUrl ? " · 地址: <code>" + mainEscHtml(cur.targetUrl) + "</code>" : "");
+        } else { metaEl.style.display = "none"; metaEl.innerHTML = ""; }
+      }
+      const box = document.getElementById("mainNodeList");
+      if (box) {
+        box.innerHTML = list.length
+          ? list.map(n => { const p = (n.split("://")[0] || "node").toLowerCase(); return '<div class="node-item" data-search="' + mainEscHtml(n.toLowerCase()) + '"><span class="tag ' + mainProtoCls(p) + '">' + mainEscHtml(p.toUpperCase()) + '</span>' + mainEscHtml(n) + '</div>'; }).join("")
+          : '<div style="padding:24px;text-align:center;color:var(--el-text-secondary);font-size:13px;">当前源暂无可预览节点</div>';
+        filterMainNodes();
+      }
+    }
+    function selectMainSource(idx) {
+      activeMainSourceIdx = Number(idx);
+      if (activeMainSourceIdx < 0 || activeMainSourceIdx >= mainPreviewSources.length) activeMainSourceIdx = 0;
+      renderMainNodesDom();
+    }
+    function copyMainActiveNodes() {
+      const cur = mainPreviewSources[activeMainSourceIdx] || null;
+      const list = cur && Array.isArray(cur.nodes) ? cur.nodes : [];
+      if (!list.length) return alert("当前源无节点可复制");
+      copyText(list.join("\\n"));
+    }
+  `;
 }
 
 /**
@@ -2131,9 +2243,11 @@ function renderExtraTabHtml(extraViews = [], activeTab = "main") {
   const prefix = extraView.prefix || "";
   const nodes = Array.isArray(extraView.nodes) ? extraView.nodes : [];
   const sources = Array.isArray(extraView.sources) ? extraView.sources : [];
-  const sourceTabsHtml = sources.length > 1
-    ? `<button type="button" class="btn btn-primary" style="padding:4px 10px;font-size:12px;" onclick="selectExtraSource(-1)">全部合并 (${nodes.length})</button>`
-      + sources.map((src, i) => `<button type="button" class="btn btn-default" style="padding:4px 10px;font-size:12px;${src.error && !src.nodeCount ? "color:#f56c6c;border-color:#fbc4c4;" : ""}" title="${escapeHtmlAttr(src.urlTemplate || "")}" onclick="selectExtraSource(${i})">${escapeHtmlAttr(src.label || `链接 ${i + 1}`)} (${src.error && !src.nodeCount ? "失败" : (src.nodeCount || 0)})</button>`).join("")
+  const initialSource = sources.length > 0 ? sources[0] : null;
+  const previewNodes = initialSource ? (Array.isArray(initialSource.nodes) ? initialSource.nodes : []) : nodes;
+  const previewTitleSuffix = initialSource ? ` · ${initialSource.label || "链接 1"}` : "";
+  const sourceTabsHtml = sources.length > 0
+    ? sources.map((src, i) => `<button type="button" class="${i === 0 ? "btn btn-primary" : "btn btn-default"}" style="padding:4px 10px;font-size:12px;${i !== 0 && src.error && !src.nodeCount ? "color:#f56c6c;border-color:#fbc4c4;" : ""}" title="${escapeHtmlAttr(src.urlTemplate || "")}" onclick="selectExtraSource(${i})">${escapeHtmlAttr(src.label || `链接 ${i + 1}`)} (${src.error && !src.nodeCount ? "失败" : (src.nodeCount || 0)})</button>`).join("")
     : "";
   const configured = Boolean(extraView.configured);
   const isToday = Boolean(extraView.isToday);
@@ -2149,9 +2263,9 @@ function renderExtraTabHtml(extraViews = [], activeTab = "main") {
   const clashUrl = extraView.clashUrl || "";
   const b64Url = extraView.b64Url || "";
   const subUrl = extraView.subUrl || "";
-  const protoSummary = buildProtoSummary(nodes);
+  const protoSummary = buildProtoSummary(previewNodes);
 
-  const nodeRowsHtml = nodes.length > 0 ? nodes.map(n => {
+  const nodeRowsHtml = previewNodes.length > 0 ? previewNodes.map(n => {
     const proto = (n.split("://")[0] || "node").toLowerCase();
     const displayName = extractNodeDisplayName(n);
     return `<div class="node-item" data-search="${escapeHtmlAttr((displayName + " " + proto).toLowerCase())}"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:3px;"><div style="font-family:sans-serif;font-weight:600;color:var(--el-text-primary);"><span class="tag ${getProtoTagClass(proto)}">${escapeHtmlAttr(proto.toUpperCase())}</span>${escapeHtmlAttr(displayName)}</div><button class="btn btn-default" style="padding:2px 8px;font-size:11px;flex:none;" onclick="copyText(this.dataset.uri)" data-uri="${escapeHtmlAttr(n)}">复制</button></div><div style="color:var(--el-text-secondary);font-size:11px;">${escapeHtmlAttr(n)}</div></div>`;
@@ -2236,15 +2350,15 @@ function renderExtraTabHtml(extraViews = [], activeTab = "main") {
       <div style="margin-bottom:10px;"><div class="meta-label">1. Mihomo / Clash Meta / 小火箭 原样 YAML 订阅 (完整保留 WireGuard/AmneziaWG & MASQUE 参数)：</div><div class="input-group"><input type="text" class="input-control" readonly id="extraClashUrlInput" value="${escapeHtmlAttr(clashUrl)}"><button type="button" class="btn btn-primary" onclick="copyText(document.getElementById('extraClashUrlInput').value)">复制 Mihomo</button></div></div>
       <div style="margin-bottom:10px;"><div class="meta-label">2. 小火箭 Shadowrocket Base64 订阅：</div><div class="input-group"><input type="text" class="input-control" readonly id="extraB64UrlInput" value="${escapeHtmlAttr(b64Url)}"><button type="button" class="btn btn-default" onclick="copyText(document.getElementById('extraB64UrlInput').value)">复制 Base64</button></div></div>
       <div style="margin-bottom:10px;"><div class="meta-label">3. 通用明文节点订阅：</div><div class="input-group"><input type="text" class="input-control" readonly id="extraPlainUrlInput" value="${escapeHtmlAttr(subUrl)}"><button type="button" class="btn btn-default" onclick="copyText(document.getElementById('extraPlainUrlInput').value)">复制明文</button></div></div>
-      <button type="button" class="btn btn-default" id="extraCopyAllBtn" onclick="copyExtraNodes()">一键复制全部 ${nodes.length} 个当前订阅节点</button>
+      <button type="button" class="btn btn-default" id="extraCopyAllBtn" onclick="copyExtraNodes()">一键复制当前预览 ${previewNodes.length} 个节点</button>
     </div>
 
     <div class="card">
       <div class="card-title" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-        <span>节点明细预览 (<span id="extraListCount">${nodes.length}</span>)</span>
+        <span>节点明细预览<span id="extraListSourceName">${escapeHtmlAttr(previewTitleSuffix)}</span> (<span id="extraListCount">${previewNodes.length}</span>)</span>
         <span id="extraProtoSummary" style="font-size:12px;font-weight:400;color:var(--el-text-secondary);">${escapeHtmlAttr(protoSummary)}</span>
       </div>
-      <div id="extraSourceTabs" style="${sources.length > 1 ? "display:flex;" : "display:none;"}flex-wrap:wrap;gap:6px;margin-bottom:10px;">${sourceTabsHtml}</div>
+      <div id="extraSourceTabs" style="${sources.length > 0 ? "display:flex;" : "display:none;"}flex-wrap:wrap;gap:6px;margin-bottom:10px;">${sourceTabsHtml}</div>
       <div id="extraSourceMeta" style="display:none;font-size:12px;color:var(--el-text-secondary);margin-bottom:8px;padding:6px 10px;background:#f5f7fa;border:1px solid var(--el-border-light);border-radius:4px;word-break:break-all;"></div>
       <div style="margin-bottom:10px;"><input type="text" class="input-control" id="extraNodeFilter" placeholder="输入关键词或协议筛选节点（如 台湾 / masque / wireguard / vless）" oninput="filterExtraNodes()" style="width:100%;"></div>
       <div class="node-list" id="extraNodeList">${nodeRowsHtml}</div>
@@ -2263,7 +2377,9 @@ function renderExtraTabScript(extraViews = [], activeTab = "main") {
   const safeActive = JSON.stringify(String(activeTab || "main")).replace(/</g, "\\u003c");
   return `
     const serverExtraSubs = ${safeJson};
-    let activeTabId = ${safeActive}, activeSourceIdx = -1;
+    const EXTRA_URL_KEYS = ["extra_url", "extra_name", "extra_time", "extra_schedule", "extra_mode", "extra_ua", "extra_first_name", "extra_prefix", "extra_refresh"];
+    const AUTH_QUERY_KEYS = ["token", "key", "auth", "pwd", "password", "user", "username"];
+    let activeTabId = ${safeActive}, activeSourceIdx = 0;
     let activeExtraId = (activeTabId !== "main" && serverExtraSubs.some(s => s.id === activeTabId)) ? activeTabId : (serverExtraSubs[0]?.id || "sub-1");
     let extraSubs = [], extraLeftSec = Number(document.getElementById("extraCountdownBox")?.dataset?.sec || 0);
     let extraSchedOn = document.getElementById("extraCountdownBox")?.dataset?.enabled !== "0";
@@ -2292,15 +2408,15 @@ function renderExtraTabScript(extraViews = [], activeTab = "main") {
         if (lg && lg.url && !localList.length) localList.push({ id: "sub-1", name: lg.name || "HOS WARP", urlTemplate: lg.url, scheduleEnabled: lg.scheduleEnabled !== false, scheduleTime: lg.scheduleTime || "21:30", dateMode: lg.dateMode || "auto", uaMode: lg.uaMode || "auto", firstName: lg.firstName || "", prefix: lg.prefix || "", nodes: [], nodeDetails: [], sources: [] });
       } catch (e) {}
       const merged = serverExtraSubs.map(sv => {
-        const hit = localList.find(it => it.id === sv.id); if (!hit) return { ...sv };
+        const hit = localList.find(it => it.id === sv.id), cloneSrcs = (arr) => (Array.isArray(arr) ? arr.map(x => ({ ...x, nodes: [...(x.nodes || [])], nodeDetails: [...(x.nodeDetails || [])] })) : []);
+        const svReady = Boolean(sv.configured || (sv.nodes && sv.nodes.length));
+        if (!hit) return { ...sv, nodes: [...(sv.nodes || [])], nodeDetails: [...(sv.nodeDetails || [])], sources: cloneSrcs(sv.sources) };
+        if (sv.fromEnv && svReady) return { ...sv, urlTemplate: sv.urlTemplate || hit.urlTemplate || hit.url || "", nodes: [...(sv.nodes || [])], nodeDetails: [...(sv.nodeDetails || [])], sources: cloneSrcs(sv.sources) };
         return {
-          ...sv, urlTemplate: sv.urlTemplate || hit.urlTemplate || hit.url || "",
-          name: sv.fromEnv ? (sv.name || hit.name) : (hit.name || sv.name),
-          nodes: (sv.nodes && sv.nodes.length) ? sv.nodes : (hit.nodes || []),
-          nodeDetails: (sv.nodeDetails && sv.nodeDetails.length) ? sv.nodeDetails : (hit.nodeDetails || []),
-          sources: (sv.sources && sv.sources.length) ? sv.sources : (hit.sources || []),
-          sourceDate: sv.sourceDate || hit.sourceDate || "", uaUsed: sv.uaUsed || hit.uaUsed || "",
-          targetUrl: sv.targetUrl || hit.targetUrl || "", userinfo: sv.userinfo || hit.userinfo || null
+          ...sv, urlTemplate: sv.urlTemplate || hit.urlTemplate || hit.url || "", name: sv.fromEnv ? (sv.name || hit.name) : (hit.name || sv.name),
+          nodes: (sv.nodes && sv.nodes.length) ? [...sv.nodes] : [...(hit.nodes || [])], nodeDetails: (sv.nodeDetails && sv.nodeDetails.length) ? [...sv.nodeDetails] : [...(hit.nodeDetails || [])],
+          sources: (sv.sources && sv.sources.length) ? cloneSrcs(sv.sources) : cloneSrcs(hit.sources),
+          sourceDate: sv.sourceDate || hit.sourceDate || "", uaUsed: sv.uaUsed || hit.uaUsed || "", targetUrl: sv.targetUrl || hit.targetUrl || "", userinfo: sv.userinfo || hit.userinfo || null
         };
       });
       localList.forEach(it => { if (it && it.id && !merged.some(m => m.id === it.id)) merged.push({ ...it, fromEnv: false }); });
@@ -2370,33 +2486,29 @@ function renderExtraTabScript(extraViews = [], activeTab = "main") {
       filterExtraNodes();
     }
     function renderExtraSourceSwitcher(s) {
-      const bar = document.getElementById("extraSourceTabs"), meta = document.getElementById("extraSourceMeta");
-      const sources = Array.isArray(s?.sources) ? s.sources : [];
-      if (sources.length <= 1) {
-        if (bar) { bar.style.display = "none"; bar.innerHTML = ""; }
-        if (meta) { meta.style.display = "none"; meta.innerText = ""; }
-        renderExtraNodesDom(s.nodeDetails || [], s.nodes || []); return;
+      const bar = document.getElementById("extraSourceTabs"), meta = document.getElementById("extraSourceMeta"), snEl = document.getElementById("extraListSourceName"), sources = Array.isArray(s?.sources) ? s.sources : [];
+      if (!sources.length) {
+        if (bar) { bar.style.display = "none"; bar.innerHTML = ""; } if (meta) { meta.style.display = "none"; meta.innerText = ""; }
+        if (snEl) snEl.innerText = ""; renderExtraNodesDom(s.nodeDetails || [], s.nodes || []); return;
       }
-      if (activeSourceIdx >= sources.length) activeSourceIdx = -1;
+      if (activeSourceIdx < 0 || activeSourceIdx >= sources.length) activeSourceIdx = 0;
       if (bar) {
         bar.style.display = "flex";
-        bar.innerHTML = '<button type="button" class="' + (activeSourceIdx === -1 ? "btn btn-primary" : "btn btn-default") + '" style="padding:4px 10px;font-size:12px;" onclick="selectExtraSource(-1)">全部合并 (' + (s.nodes?.length || 0) + ')</button>' +
-          sources.map((src, i) => {
-            const isFail = src.error && !src.nodeCount;
-            const style = (isFail && activeSourceIdx !== i) ? "padding:4px 10px;font-size:12px;color:#f56c6c;border-color:#fbc4c4;" : "padding:4px 10px;font-size:12px;";
-            return '<button type="button" class="' + (activeSourceIdx === i ? "btn btn-primary" : "btn btn-default") + '" style="' + style + '" title="' + escHtml(src.urlTemplate || "") + '" onclick="selectExtraSource(' + i + ')">' + escHtml(src.label || ("链接 " + (i + 1))) + ' (' + (isFail ? "失败" : (src.nodeCount || 0)) + ')</button>';
-          }).join("");
+        bar.innerHTML = sources.map((src, i) => {
+          const isFail = src.error && !src.nodeCount;
+          const style = (isFail && activeSourceIdx !== i) ? "padding:4px 10px;font-size:12px;color:#f56c6c;border-color:#fbc4c4;" : "padding:4px 10px;font-size:12px;";
+          return '<button type="button" class="' + (activeSourceIdx === i ? "btn btn-primary" : "btn btn-default") + '" style="' + style + '" title="' + escHtml(src.urlTemplate || "") + '" onclick="selectExtraSource(' + i + ')">' + escHtml(src.label || ("链接 " + (i + 1))) + ' (' + (isFail ? "失败" : (src.nodeCount || 0)) + ')</button>';
+        }).join("");
       }
-      if (activeSourceIdx >= 0 && sources[activeSourceIdx]) {
-        const cur = sources[activeSourceIdx];
-        if (meta) {
-          meta.style.display = "block";
-          meta.innerHTML = (cur.error && !cur.nodeCount)
-            ? '<span style="color:#f56c6c;"><strong>' + escHtml(cur.label) + ' 拉取失败：</strong>' + escHtml(cur.error) + '</span>'
-            : '<strong>当前预览：</strong>' + escHtml(cur.label) + ' · 地址: <code>' + escHtml(cur.targetUrl || cur.urlTemplate) + '</code> · UA: ' + escHtml(cur.uaUsed || "-") + (cur.userinfo?.summaryText ? " · " + escHtml(cur.userinfo.summaryText) : "");
-        }
-        renderExtraNodesDom(cur.nodeDetails || [], cur.nodes || []);
-      } else { if (meta) { meta.style.display = "none"; meta.innerText = ""; } renderExtraNodesDom(s.nodeDetails || [], s.nodes || []); }
+      const cur = sources[activeSourceIdx];
+      if (snEl) snEl.innerText = " · " + (cur.label || ("链接 " + (activeSourceIdx + 1)));
+      if (meta) {
+        meta.style.display = "block";
+        meta.innerHTML = (cur.error && !cur.nodeCount)
+          ? '<span style="color:#f56c6c;"><strong>' + escHtml(cur.label) + ' 拉取失败：</strong>' + escHtml(cur.error) + '</span>'
+          : '<strong>当前预览：</strong>' + escHtml(cur.label) + ' · 地址: <code>' + escHtml(cur.targetUrl || cur.urlTemplate) + '</code> · UA: ' + escHtml(cur.uaUsed || "-") + (cur.userinfo?.summaryText ? " · " + escHtml(cur.userinfo.summaryText) : "");
+      }
+      renderExtraNodesDom(cur.nodeDetails || [], cur.nodes || []);
     }
     function selectExtraSource(idx) {
       activeSourceIdx = Number(idx);
@@ -2429,14 +2541,15 @@ function renderExtraTabScript(extraViews = [], activeTab = "main") {
       updateExtraUrlCount(); renderExtraSourceSwitcher(s);
     }
     function switchTab(tabId) {
-      const target = tabId === "extra" ? (extraSubs[0]?.id || "sub-1") : (tabId || "main");
-      activeTabId = target; activeSourceIdx = -1; const isMain = target === "main";
+      const target = tabId === "extra" ? (extraSubs[0]?.id || "sub-1") : (tabId || "main"), isMain = target === "main";
+      activeTabId = target; activeSourceIdx = 0;
       document.getElementById("tabPanelMain").style.display = isMain ? "block" : "none";
       document.getElementById("tabPanelExtra").style.display = isMain ? "none" : "block";
       document.getElementById("tabBtnMain").className = isMain ? "tab-btn active" : "tab-btn";
       if (!isMain) { activeExtraId = target; renderActiveExtraPanel(); }
       renderExtraTabBar();
-      const u = new URL(window.location.href); if (isMain) u.searchParams.delete("tab"); else u.searchParams.set("tab", target);
+      const u = new URL(window.location.href); EXTRA_URL_KEYS.forEach(k => u.searchParams.delete(k));
+      if (isMain) u.searchParams.delete("tab"); else u.searchParams.set("tab", target);
       window.history.replaceState({}, "", u.toString());
     }
     const getExtraForm = () => ({
@@ -2471,8 +2584,8 @@ function renderExtraTabScript(extraViews = [], activeTab = "main") {
       const s = extraSubs.find(it => it.id === id); if (!s) return false;
       if (!silent) showToast("正在拉取【" + (s.name || s.id) + "】...");
       try {
-        const u = new URL("/api/extra-preview", window.location.href);
-        new URL(window.location.href).searchParams.forEach((v, k) => u.searchParams.set(k, v));
+        const u = new URL("/api/extra-preview", window.location.href), curSp = new URL(window.location.href).searchParams;
+        AUTH_QUERY_KEYS.forEach(k => { if (curSp.get(k)) u.searchParams.set(k, curSp.get(k)); });
         const res = await fetch(u.toString(), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: s.id, name: s.name, url: s.urlTemplate || s.url || "", scheduleEnabled: s.scheduleEnabled !== false, scheduleTime: s.scheduleTime || "21:30", dateMode: s.dateMode || "auto", uaMode: s.uaMode || "auto", firstName: s.firstName || "", prefix: s.prefix || "", forceRefresh: true }) });
         const d = await res.json(), urls = buildClientUrlsForSub(s);
         Object.assign(s, {
@@ -2482,7 +2595,7 @@ function renderExtraTabScript(extraViews = [], activeTab = "main") {
           countdownSeconds: Number(d.timing?.countdownSeconds || 0), nodes: d.nodes || [], nodeDetails: d.nodeDetails || [], sources: d.sources || [],
           clashUrl: urls.clashUrl, b64Url: urls.b64Url, subUrl: urls.subUrl
         });
-        persistExtraSubs(); renderExtraTabBar(); if (activeTabId === s.id) { activeSourceIdx = -1; renderActiveExtraPanel(); }
+        persistExtraSubs(); renderExtraTabBar(); if (activeTabId === s.id) { activeSourceIdx = 0; renderActiveExtraPanel(); }
         if (!silent) showToast(d.success ? "✓ 【" + s.name + "】已解析 " + (d.nodes?.length || 0) + " 个节点" : "⚠ 拉取失败，请查看红色诊断信息");
         return Boolean(d.success);
       } catch (e) { s.error = "网络异常: " + e.message; persistExtraSubs(); if (activeTabId === s.id) renderActiveExtraPanel(); return false; }
@@ -2520,6 +2633,7 @@ function renderExtraTabScript(extraViews = [], activeTab = "main") {
       showToast("✓ 批量导入 " + addedIds.length + " 个订阅，成功拉取 " + ok + " 个");
     }
     function applyExtraToUrl() {
+      saveExtraLocalConfig();
       const f = getExtraForm(), u = new URL(window.location.href); u.searchParams.set("tab", activeExtraId);
       const setOrDel = (k, v) => v ? u.searchParams.set(k, v) : u.searchParams.delete(k);
       setOrDel("extra_url", f.url); setOrDel("extra_name", f.name); setOrDel("extra_time", f.scheduleTime);
@@ -2533,10 +2647,11 @@ function renderExtraTabScript(extraViews = [], activeTab = "main") {
     }
     function copyExtraNodes() {
       const s = extraSubs.find(it => it.id === activeExtraId);
-      const curNodes = (activeSourceIdx >= 0 && s?.sources?.[activeSourceIdx]?.nodes?.length) ? s.sources[activeSourceIdx].nodes : s?.nodes;
+      const srcNodes = s?.sources?.[activeSourceIdx]?.nodes;
+      const curNodes = Array.isArray(srcNodes) && srcNodes.length ? srcNodes : (s?.sources?.length ? [] : s?.nodes);
       if (curNodes && curNodes.length) return copyText(curNodes.join("\\n"));
       const arr = Array.from(document.querySelectorAll("#extraNodeList button[data-uri]")).map(b => b.dataset.uri);
-      if (!arr.length) return alert("当前无节点可复制");
+      if (!arr.length) return alert("当前源无节点可复制");
       copyText(arr.join("\\n"));
     }
     loadExtraSubsStore(); renderExtraTabBar();
@@ -2636,7 +2751,7 @@ function renderDashboardHtml({
       <p style="font-size: 13px; color: var(--el-text-regular);">支持每日免费源自动更新与独立定时订阅频道 (Mihomo / Clash Meta & 小火箭)，统一复用 Bark 通知配置。</p>
     </div>
     <div class="tab-bar">
-      <button type="button" id="tabBtnMain" class="tab-btn${isExtraActive ? "" : " active"}" onclick="switchTab('main')">每日免费源 (主订阅)</button>
+      <button type="button" id="tabBtnMain" class="tab-btn${isExtraActive ? "" : " active"}" onclick="switchTab('main')">每日免费源 (主订阅)<span class="tab-badge">${isDisabled ? "已取消" : nodeCount}</span></button>
       <span id="extraTabBtns" style="display:contents;">${renderExtraTabButtons(views, normalizedTab)}</span>
       <button type="button" class="tab-btn" style="color:var(--el-color-primary);" onclick="addExtraTab()">+ 添加订阅</button>
     </div>
@@ -2744,16 +2859,7 @@ function renderDashboardHtml({
     </div>
 
     <!-- 6. 节点列表预览卡片 -->
-    <div class="card">
-      <div class="card-title">节点明细预览 (${nodeCount})</div>
-      <div class="node-list">
-        ${nodes.map(n => {
-          const proto = (n.split("://")[0] || "node").toLowerCase();
-          const cls = proto === "vmess" ? "tag-vmess" : (proto === "ss" ? "tag-ss" : (proto === "anytls" ? "tag-anytls" : "tag-other"));
-          return `<div class="node-item"><span class="tag ${cls}">${proto.toUpperCase()}</span>${n}</div>`;
-        }).join("")}
-      </div>
-    </div>
+    ${renderMainNodePreviewCardHtml(nodes, providerSources, isDisabled)}
     </div>
     <div id="tabPanelExtra" style="${isExtraActive ? "" : "display:none;"}">${renderExtraTabHtml(views, normalizedTab)}</div>
   </div>
@@ -2838,6 +2944,7 @@ function renderDashboardHtml({
     const applyManualUrl = () => { const val = document.getElementById("customInput").value.trim(); if (!val) return alert("请输入有效地址"); const u = new URL(window.location.href); u.searchParams.set("source", val); window.location.href = u.toString(); };
     const applyInterval = () => { const val = document.getElementById("intervalInput").value.trim(); const u = new URL(window.location.href); if (val) u.searchParams.set("retry_interval", val); window.location.href = u.toString(); };
     const applyRenameOptions = () => { const fn = document.getElementById("firstNameInput").value.trim(), p = document.getElementById("prefixInput").value, u = new URL(window.location.href); if (fn) u.searchParams.set("first_name", fn); else u.searchParams.delete("first_name"); if (p) u.searchParams.set("prefix", p); else u.searchParams.delete("prefix"); window.location.href = u.toString(); };
+    ${renderMainPreviewScript(nodes, providerSources)}
     ${renderExtraTabScript(views, normalizedTab)}
   </script>
 </body>
@@ -2936,20 +3043,29 @@ async function handleApiRequest({ request, pathname, searchParams, env, ctx }) {
   // 3. 独立订阅即时拉取测试与节点明细预览 API
   if (pathname === "/api/extra-preview") {
     try {
-      let bodyJson = {};
-      if (request.method === "POST") bodyJson = await request.json().catch(() => ({}));
-      const firstName = bodyJson.firstName !== undefined ? bodyJson.firstName : searchParams.get("first_name");
-      const prefix = bodyJson.prefix !== undefined ? bodyJson.prefix : searchParams.get("prefix");
+      const isPost = request.method === "POST";
+      const bodyJson = isPost ? await request.json().catch(() => ({})) : {};
+      const pickParam = (bodyKey, ...queryKeys) => {
+        if (isPost) return bodyJson[bodyKey] !== undefined ? bodyJson[bodyKey] : "";
+        for (const k of queryKeys) {
+          const val = searchParams.get(k);
+          if (val !== null && val !== undefined) return val;
+        }
+        return "";
+      };
+      const firstName = isPost ? (bodyJson.firstName !== undefined ? bodyJson.firstName : null) : searchParams.get("first_name");
+      const prefix = isPost ? (bodyJson.prefix !== undefined ? bodyJson.prefix : null) : searchParams.get("prefix");
+      const schedVal = isPost ? (bodyJson.scheduleEnabled !== undefined ? bodyJson.scheduleEnabled : null) : searchParams.get("extra_schedule");
       const data = await resolveExtraSubscription({
-        requestedId: bodyJson.id || searchParams.get("id") || "",
-        requestedUrl: bodyJson.url || searchParams.get("url") || searchParams.get("extra_url") || "",
-        requestedName: bodyJson.name || searchParams.get("name") || searchParams.get("extra_name") || "",
-        requestedUa: bodyJson.uaMode || searchParams.get("ua") || searchParams.get("extra_ua") || "",
-        requestedMode: bodyJson.dateMode || searchParams.get("mode") || searchParams.get("extra_mode") || "",
-        requestedTime: bodyJson.scheduleTime || searchParams.get("time") || searchParams.get("extra_time") || "",
-        requestedSchedule: bodyJson.scheduleEnabled !== undefined ? bodyJson.scheduleEnabled : searchParams.get("extra_schedule"),
+        requestedId: pickParam("id", "id"),
+        requestedUrl: pickParam("url", "url", "extra_url"),
+        requestedName: pickParam("name", "name", "extra_name"),
+        requestedUa: pickParam("uaMode", "ua", "extra_ua"),
+        requestedMode: pickParam("dateMode", "mode", "extra_mode"),
+        requestedTime: pickParam("scheduleTime", "time", "extra_time"),
+        requestedSchedule: schedVal,
         requestedFirstName: firstName, requestedPrefix: prefix,
-        forceRefresh: bodyJson.forceRefresh !== undefined ? Boolean(bodyJson.forceRefresh) : true,
+        forceRefresh: isPost ? (bodyJson.forceRefresh !== undefined ? Boolean(bodyJson.forceRefresh) : true) : true,
         triggerSource: "手动拉取预览", env, ctx
       });
       const renameOpts = { firstName: data.firstName, prefix: data.prefix, sourceDate: data.sourceDate };
@@ -3069,7 +3185,9 @@ async function buildExtraDashboardViews({ baseUrl, authToken, searchParams, env,
   const configs = listExtraConfigs(env, savedConfig);
   const reqExUrl = searchParams.get("extra_url") || "";
   const targetTab = searchParams.get("tab") || "";
-  const overrideId = reqExUrl ? (configs.find(c => c.id === targetTab)?.id || configs[0].id) : "";
+  const isLocalTab = Boolean(targetTab && targetTab.startsWith("local-"));
+  const matchedEnv = configs.find(c => c.id === targetTab);
+  const overrideId = reqExUrl && !isLocalTab ? (matchedEnv ? matchedEnv.id : ((!targetTab || targetTab === "extra") ? configs[0].id : "")) : "";
 
   return Promise.all(configs.map(async cfg => {
     try {
@@ -3232,6 +3350,14 @@ export default {
           nodes = nodes.filter(n => decodeURIComponent(n).toLowerCase().includes(kw));
         }
       }
+      const renamedProviderSources = data.isDisabled ? [] : (data.providerSources || []).map(s => {
+        let srcNodes = processAndRenameNodes(Array.isArray(s.nodes) ? s.nodes : [], { firstName, prefix, sourceDate: s.date || data.sourceDate });
+        if (filterKeyword) {
+          const kw = filterKeyword.toLowerCase();
+          srcNodes = srcNodes.filter(n => { try { return decodeURIComponent(n).toLowerCase().includes(kw); } catch (e) { return n.toLowerCase().includes(kw); } });
+        }
+        return { ...s, nodes: srcNodes, nodeCount: srcNodes.length };
+      });
 
       // 7. 客户端请求 -> 输出纯文本节点列表或 Base64 订阅
       if (isClientRequest) {
@@ -3306,7 +3432,7 @@ export default {
         provider: data.provider || "all",
         selectedProviders: Array.isArray(data.selectedProviders) ? data.selectedProviders : ["datiya", "v2clash"],
         isDisabled: Boolean(data.isDisabled),
-        providerSources: data.providerSources || [],
+        providerSources: renamedProviderSources,
         extraViews,
         activeTab
       });

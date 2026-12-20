@@ -311,9 +311,52 @@ async function runExtraTests() {
     });
     assert(html.includes("HOS WARP") && html.includes("备用WARP") && html.includes("batchImportBox") && html.includes("addExtraTab"));
     assert(html.includes("<textarea") && html.includes("extraSourceTabs") && html.includes("selectExtraSource") && html.includes("updateExtraUrlCount"));
+    assert(!html.includes("全部合并"), "独立订阅面板不应出现全部合并混排按钮");
     const sm = html.match(/<script>([\s\S]*?)<\/script>/);
     assert(sm, "页面应包含内联 script");
     new vm.Script(sm[1]);
+
+    // 7.1 回归验证：POST /api/extra-preview 不受 URL 栏残留 extra_url 污染，buildExtraDashboardViews 不覆盖 sub-1
+    const pollRes = await worker.fetch(new Request("http://localhost/api/extra-preview?extra_url=" + encodeURIComponent("https://clash-ua-only.test/sub?token=20250101abc"), {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: "sub-1", url: "" })
+    }), multiEnv, wm.ctx);
+    const pollJson = await pollRes.json();
+    assert.strictEqual(pollJson.id, "sub-1");
+    assert.strictEqual(pollJson.nodes.length, 4, "POST body url 为空时必须拉取 sub-1 自身 EXTRA_SUB_URL，禁止读 URL 栏 extra_url");
+    assert.strictEqual(pollJson.nodeDetails[0].name, "香港 Reality 01");
+
+    const localTabViews = await buildExtraDashboardViews({
+      baseUrl: "http://localhost", authToken: "",
+      searchParams: new URLSearchParams("tab=local-999&extra_url=" + encodeURIComponent("https://clash-ua-only.test/sub?token=20250101abc")),
+      env: multiEnv, ctx: wm.ctx
+    });
+    assert.strictEqual(localTabViews[0].id, "sub-1");
+    assert.strictEqual(localTabViews[0].nodes.length, 4, "tab=local-999 带 extra_url 时绝不能覆盖 sub-1 (HOS WARP)");
+    assert.strictEqual(localTabViews[1].id, "sub-2");
+    assert.strictEqual(localTabViews[1].nodes.length, 1);
+
+    // 7.2 回归验证：主订阅 Tab 徽标与下方按免费源独立切换预览
+    const datiyaNodes = ["ss://YWVz@1.1.1.1:443#" + encodeURIComponent("HOS Daily官方维护20"), "vless://u@1.1.1.2:443#" + encodeURIComponent("HOS自动化线路 D1")];
+    const v2clashNodes = ["trojan://p@2.2.2.1:443#" + encodeURIComponent("HOS Daily官方维护20"), "vless://u@2.2.2.2:443#" + encodeURIComponent("HOS自动化线路 V1"), "vmess://e30=@2.2.2.3:443"];
+    const mainHtml = renderDashboardHtml({
+      subUrl: "http://localhost/sub", b64SubUrl: "http://localhost/sub?b64=1",
+      nodes: [...datiyaNodes, ...v2clashNodes], targetUrl: "", sourceDate: "20261220",
+      isToday: true, mode: "auto", type: "clash",
+      providerSources: [
+        { id: "datiya", name: "Datiya", date: "20261220", isToday: true, targetUrl: "https://free.datiya.com/uploads/20261220-clash.yaml", nodeCount: 2, nodes: datiyaNodes },
+        { id: "v2clash", name: "V2Clash", date: "20261220", isToday: true, targetUrl: "https://v2clash.blog/Link/20261220-clash.yaml", nodeCount: 3, nodes: v2clashNodes }
+      ],
+      extraViews: localTabViews, activeTab: "main"
+    });
+    assert(mainHtml.includes('id="tabBtnMain"') && mainHtml.includes('tab-badge">5</span>'), "主订阅 Tab 应显示自身节点总数徽标");
+    assert(mainHtml.includes('id="mainSourceTabs"') && mainHtml.includes("selectMainSource(0)") && mainHtml.includes("selectMainSource(1)"));
+    assert(mainHtml.includes("Datiya (2)") && mainHtml.includes("V2Clash (3)"), "主订阅免费源切换按钮应各自显示独立总数");
+    assert(mainHtml.includes('id="mainListCount">2</span>'), "默认应展示首个免费源的独立节点数 2，而非汇总 5");
+    assert(!mainHtml.includes("全部合并"), "主订阅与独立订阅均不应出现全部合并混排按钮");
+    const mainSm = mainHtml.match(/<script>([\s\S]*?)<\/script>/);
+    assert(mainSm, "主订阅页面应包含内联 script");
+    new vm.Script(mainSm[1]);
 
     // 8. 单订阅框多行粘贴多条链接解析、并发拉取、部分失败隔离与 source_idx 切换
     const parsedLines = parseExtraUrlLines("https://meta.test/{YYYYMMDD}.yaml\n\n备用WARP|https://clash-ua-only.test/sub?token=20250101abc\nhttps://meta.test/{YYYYMMDD}.yaml");

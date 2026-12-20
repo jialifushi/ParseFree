@@ -6,7 +6,7 @@
 
 import { renderExtraTabButtons, renderExtraTabHtml } from "./ui-extra.js";
 import { renderExtraTabScript } from "./ui-extra-script.js";
-import { renderMainProviderSummaryHtml, renderFreeProviderChecklistHtml } from "./free-sources.js";
+import { renderMainProviderSummaryHtml, renderFreeProviderChecklistHtml, renderMainNodePreviewCardHtml, renderMainPreviewScript } from "./free-sources.js";
 
 export function renderDashboardHtml({
   subUrl, b64SubUrl, nodes, targetUrl, sourceDate, isToday, mode, type,
@@ -87,7 +87,7 @@ export function renderDashboardHtml({
       <p style="font-size: 13px; color: var(--el-text-regular);">支持每日免费源自动更新与独立定时订阅频道 (Mihomo / Clash Meta & 小火箭)，统一复用 Bark 通知配置。</p>
     </div>
     <div class="tab-bar">
-      <button type="button" id="tabBtnMain" class="tab-btn${isExtraActive ? "" : " active"}" onclick="switchTab('main')">每日免费源 (主订阅)</button>
+      <button type="button" id="tabBtnMain" class="tab-btn${isExtraActive ? "" : " active"}" onclick="switchTab('main')">每日免费源 (主订阅)<span class="tab-badge">${isDisabled ? "已取消" : nodeCount}</span></button>
       <span id="extraTabBtns" style="display:contents;">${renderExtraTabButtons(views, normalizedTab)}</span>
       <button type="button" class="tab-btn" style="color:var(--el-color-primary);" onclick="addExtraTab()">+ 添加订阅</button>
     </div>
@@ -195,16 +195,7 @@ export function renderDashboardHtml({
     </div>
 
     <!-- 6. 节点列表预览卡片 -->
-    <div class="card">
-      <div class="card-title">节点明细预览 (${nodeCount})</div>
-      <div class="node-list">
-        ${nodes.map(n => {
-          const proto = (n.split("://")[0] || "node").toLowerCase();
-          const cls = proto === "vmess" ? "tag-vmess" : (proto === "ss" ? "tag-ss" : (proto === "anytls" ? "tag-anytls" : "tag-other"));
-          return `<div class="node-item"><span class="tag ${cls}">${proto.toUpperCase()}</span>${n}</div>`;
-        }).join("")}
-      </div>
-    </div>
+    ${renderMainNodePreviewCardHtml(nodes, providerSources, isDisabled)}
     </div>
     <div id="tabPanelExtra" style="${isExtraActive ? "" : "display:none;"}">${renderExtraTabHtml(views, normalizedTab)}</div>
   </div>
@@ -289,6 +280,7 @@ export function renderDashboardHtml({
     const applyManualUrl = () => { const val = document.getElementById("customInput").value.trim(); if (!val) return alert("请输入有效地址"); const u = new URL(window.location.href); u.searchParams.set("source", val); window.location.href = u.toString(); };
     const applyInterval = () => { const val = document.getElementById("intervalInput").value.trim(); const u = new URL(window.location.href); if (val) u.searchParams.set("retry_interval", val); window.location.href = u.toString(); };
     const applyRenameOptions = () => { const fn = document.getElementById("firstNameInput").value.trim(), p = document.getElementById("prefixInput").value, u = new URL(window.location.href); if (fn) u.searchParams.set("first_name", fn); else u.searchParams.delete("first_name"); if (p) u.searchParams.set("prefix", p); else u.searchParams.delete("prefix"); window.location.href = u.toString(); };
+    ${renderMainPreviewScript(nodes, providerSources)}
     ${renderExtraTabScript(views, normalizedTab)}
   </script>
 </body>
