@@ -89,10 +89,11 @@ export async function fetchExtraContent(targetUrl, uaMode = "auto") {
       if (!res.ok) { logs.push(`${ua}: HTTP ${res.status}`); continue; }
       const text = await res.text();
       if (!text || text.trim().length < 16) { logs.push(`${ua}: 响应内容过短(${text.length}B)`); continue; }
-      const isYaml = /^proxies\s*:/m.test(text);
-      const parsed = parseSubscription(text);
+      const cleanText = text.replace(/^\uFEFF/, "");
+      const isYaml = /^\s*proxies\s*:/m.test(cleanText);
+      const parsed = parseSubscription(cleanText);
       if (parsed.length > 0 || isYaml) {
-        return { ok: true, content: text, isYaml, uaUsed: ua, nodeCount: parsed.length, userinfoRaw: res.headers.get("subscription-userinfo") || "" };
+        return { ok: true, content: cleanText, isYaml, uaUsed: ua, nodeCount: parsed.length, userinfoRaw: res.headers.get("subscription-userinfo") || "" };
       }
       const ct = res.headers.get("content-type") || "unknown";
       const snippet = text.replace(/\s+/g, " ").trim().slice(0, 60);

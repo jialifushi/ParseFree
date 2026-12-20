@@ -97,7 +97,15 @@ async function runExtraTests() {
   const wgYaml = `proxies:\n  - name: "WARP-HK"\n    type: wireguard\n    server: 162.159.192.1\n    port: 2408\n    ip: 172.16.0.2\n    private-key: privabc\n    public-key: pubxyz\n    mtu: 1280\n    reserved: [1, 2, 3]`;
   const wgYamlParsed = parseSubscription(wgYaml);
   assert(wgYamlParsed.length === 1 && wgYamlParsed[0].startsWith("wireguard://") && wgYamlParsed[0].includes("reserved=1%2C2%2C3"));
-  console.log("2. ✓ Clash Meta YAML、WARP/WireGuard 与 URL-safe Base64 解析通过");
+  // 2.2 含 UTF-8 BOM 的 AmneziaWG (嵌套缩进数组) + MASQUE 双协议 YAML 解析
+  const dualWarpYaml = `\uFEFFproxies:\n  - name: "HOS 自动化线路 WG-1"\n    type: wireguard\n    server: 162.159.192.1\n    port: 2408\n    ip: 172.16.0.2\n    ipv6: 2606:4700:110::1\n    private-key: privwg\n    public-key: pubwg\n    pre-shared-key: pskwg\n    allowed-ips:\n      - 0.0.0.0/0\n      - ::/0\n    reserved:\n      - 12\n      - 34\n      - 56\n    amnezia-wg-option:\n      jc: 4\n      jmin: 40\n      jmax: 70\n      s1: 10\n      s2: 20\n      h1: 101\n      h2: 102\n      h3: 103\n      h4: 104\n  - name: "HOS 自动化线路 MASQ2-1"\n    type: masque\n    server: 162.159.198.1\n    port: 443\n    ip: 172.16.0.3\n    private-key: privmq\n    public-key: pubmq\n    sni: engage.cloudflareclient.com\n    mtu: 1280\n    udp: true`;
+  const dualParsed = parseSubscription(dualWarpYaml);
+  assert.strictEqual(dualParsed.length, 2, "nested YAML arrays must not split proxy items and MASQUE must be parsed");
+  assert(dualParsed[0].startsWith("wireguard://") && dualParsed[0].includes("jc=4") && dualParsed[0].includes("h4=104") && dualParsed[0].includes("psk=pskwg") && dualParsed[0].includes("reserved=12%2C34%2C56"));
+  assert(dualParsed[1].startsWith("masque://") && dualParsed[1].includes("sni=engage.cloudflareclient.com") && dualParsed[1].includes("udp=1") && dualParsed[1].includes("publickey=pubmq"));
+  const uriListMix = "masque://a@1.1.1.1:443#M1\nmasq://b@1.1.1.2:443#M2\namneziawg://c@1.1.1.3:2408#A1\nawg://d@1.1.1.4:2408#A2\nwg://e@1.1.1.5:2408#W1";
+  assert.strictEqual(parseSubscription(uriListMix).length, 5, "应识别 masque/masq/amneziawg/awg/wg URI");
+  console.log("2. ✓ Clash Meta YAML、WireGuard/AmneziaWG、MASQUE 与 URL-safe Base64 解析通过");
 
   // 3. 默认保留原始名称 vs 可选改名
   const keepNames = renameExtraNodes(parsed, { firstName: "", prefix: "", sourceDate: "20261220" });

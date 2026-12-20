@@ -105,19 +105,39 @@ export function proxyToUri(p) {
     return `tuic://${p.uuid}:${encodeURIComponent(p.password)}@${p.server}:${p.port}?${q}#${encodedName}`;
   }
 
-  // 8. WireGuard / WARP 协议
-  if (type === "wireguard" || type === "wg") {
+  // 8. WireGuard / AmneziaWG / WARP 协议
+  if (type === "wireguard" || type === "wg" || type === "amneziawg" || type === "awg") {
+    const peer = Array.isArray(p.peers) && p.peers[0] ? p.peers[0] : {};
+    const awg = p["amnezia-wg-option"] || p.amneziaWgOption || {};
     const addr = [p.ip, p.ipv6].filter(Boolean).join(",");
-    const reserved = Array.isArray(p.reserved) ? p.reserved.join(",") : (p.reserved || "");
+    const reservedRaw = p.reserved !== undefined ? p.reserved : peer.reserved;
+    const reserved = Array.isArray(reservedRaw) ? reservedRaw.join(",") : (reservedRaw || "");
     const q = buildQuery([
-      ["publickey", p["public-key"] || p.publicKey || ""],
-      ["address", addr], ["mtu", p.mtu || ""], ["reserved", reserved]
+      ["publickey", p["public-key"] || p.publicKey || peer["public-key"] || ""],
+      ["psk", p["pre-shared-key"] || peer["pre-shared-key"] || ""],
+      ["address", addr], ["mtu", p.mtu || ""], ["reserved", reserved],
+      ["jc", awg.jc], ["jmin", awg.jmin], ["jmax", awg.jmax], ["s1", awg.s1], ["s2", awg.s2],
+      ["h1", awg.h1], ["h2", awg.h2], ["h3", awg.h3], ["h4", awg.h4]
     ]);
     const priv = encodeURIComponent(p["private-key"] || p.privateKey || "");
-    return `wireguard://${priv}@${p.server}:${p.port}${q ? "?" + q : ""}#${encodedName}`;
+    const srv = p.server || peer.server || "";
+    const port = p.port || peer.port || "";
+    return `wireguard://${priv}@${srv}:${port}${q ? "?" + q : ""}#${encodedName}`;
   }
 
-  // 9. SOCKS5 协议
+  // 9. MASQUE 协议 (WARP MASQUE)
+  if (type === "masque" || type === "masq") {
+    const addr = [p.ip, p.ipv6].filter(Boolean).join(",");
+    const q = buildQuery([
+      ["publickey", p["public-key"] || p.publicKey || ""],
+      ["address", addr], ["mtu", p.mtu || ""],
+      ["sni", p.sni || p.servername || ""], ["udp", p.udp ? "1" : ""]
+    ]);
+    const priv = encodeURIComponent(p["private-key"] || p.privateKey || "");
+    return `masque://${priv}@${p.server}:${p.port}${q ? "?" + q : ""}#${encodedName}`;
+  }
+
+  // 10. SOCKS5 协议
   if (type === "socks5" || type === "socks") {
     const auth = p.username ? `${encodeURIComponent(p.username)}:${encodeURIComponent(p.password || "")}@` : "";
     return `socks5://${auth}${p.server}:${p.port}#${encodedName}`;

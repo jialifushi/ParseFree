@@ -310,19 +310,39 @@ function proxyToUri(p) {
     return `tuic://${p.uuid}:${encodeURIComponent(p.password)}@${p.server}:${p.port}?${q}#${encodedName}`;
   }
 
-  // 8. WireGuard / WARP 协议
-  if (type === "wireguard" || type === "wg") {
+  // 8. WireGuard / AmneziaWG / WARP 协议
+  if (type === "wireguard" || type === "wg" || type === "amneziawg" || type === "awg") {
+    const peer = Array.isArray(p.peers) && p.peers[0] ? p.peers[0] : {};
+    const awg = p["amnezia-wg-option"] || p.amneziaWgOption || {};
     const addr = [p.ip, p.ipv6].filter(Boolean).join(",");
-    const reserved = Array.isArray(p.reserved) ? p.reserved.join(",") : (p.reserved || "");
+    const reservedRaw = p.reserved !== undefined ? p.reserved : peer.reserved;
+    const reserved = Array.isArray(reservedRaw) ? reservedRaw.join(",") : (reservedRaw || "");
     const q = buildQuery([
-      ["publickey", p["public-key"] || p.publicKey || ""],
-      ["address", addr], ["mtu", p.mtu || ""], ["reserved", reserved]
+      ["publickey", p["public-key"] || p.publicKey || peer["public-key"] || ""],
+      ["psk", p["pre-shared-key"] || peer["pre-shared-key"] || ""],
+      ["address", addr], ["mtu", p.mtu || ""], ["reserved", reserved],
+      ["jc", awg.jc], ["jmin", awg.jmin], ["jmax", awg.jmax], ["s1", awg.s1], ["s2", awg.s2],
+      ["h1", awg.h1], ["h2", awg.h2], ["h3", awg.h3], ["h4", awg.h4]
     ]);
     const priv = encodeURIComponent(p["private-key"] || p.privateKey || "");
-    return `wireguard://${priv}@${p.server}:${p.port}${q ? "?" + q : ""}#${encodedName}`;
+    const srv = p.server || peer.server || "";
+    const port = p.port || peer.port || "";
+    return `wireguard://${priv}@${srv}:${port}${q ? "?" + q : ""}#${encodedName}`;
   }
 
-  // 9. SOCKS5 协议
+  // 9. MASQUE 协议 (WARP MASQUE)
+  if (type === "masque" || type === "masq") {
+    const addr = [p.ip, p.ipv6].filter(Boolean).join(",");
+    const q = buildQuery([
+      ["publickey", p["public-key"] || p.publicKey || ""],
+      ["address", addr], ["mtu", p.mtu || ""],
+      ["sni", p.sni || p.servername || ""], ["udp", p.udp ? "1" : ""]
+    ]);
+    const priv = encodeURIComponent(p["private-key"] || p.privateKey || "");
+    return `masque://${priv}@${p.server}:${p.port}${q ? "?" + q : ""}#${encodedName}`;
+  }
+
+  // 10. SOCKS5 协议
   if (type === "socks5" || type === "socks") {
     const auth = p.username ? `${encodeURIComponent(p.username)}:${encodeURIComponent(p.password || "")}@` : "";
     return `socks5://${auth}${p.server}:${p.port}#${encodedName}`;
@@ -450,8 +470,11 @@ function parseYamlProxies(yamlText) {
 
   const items = [];
   let curItem = [];
+  let itemIndent = -1;
   for (let line of proxyLines) {
-    if (/^\s*-\s+/.test(line)) {
+    const lineIndent = line.search(/\S/);
+    if (/^\s*-\s+/.test(line) && (itemIndent === -1 || lineIndent <= itemIndent)) {
+      if (itemIndent === -1) itemIndent = lineIndent;
       if (curItem.length > 0) items.push(curItem);
       curItem = [line];
     } else if (curItem.length > 0) {
@@ -536,10 +559,10 @@ function parseYamlProxies(yamlText) {
  */
 function parseSubscription(rawContent) {
   if (!rawContent || typeof rawContent !== "string") return [];
-  const trimmed = rawContent.trim();
+  const trimmed = rawContent.replace(/^\uFEFF/, "").trim();
 
   // A. 若包含 Clash 标记 "proxies:"
-  if (/^proxies\s*:/m.test(trimmed)) {
+  if (/^\s*proxies\s*:/m.test(trimmed)) {
     const list = parseYamlProxies(trimmed);
     const uris = [];
     for (const p of list) {
@@ -549,8 +572,8 @@ function parseSubscription(rawContent) {
     return uris;
   }
 
-  // B. 尝试检测是否为直接的 URI 列表 (兼容 WARP / WireGuard / MASQUE / SOCKS5 等协议)
-  const uriReg = /^(vmess|vless|ss|ssr|trojan|anytls|hysteria2?|hy2|tuic|wg|wireguard|masque|warp|socks5?):\/\//i;
+  // B. 尝试检测是否为直接的 URI 列表 (兼容 WireGuard / AmneziaWG / MASQUE / WARP / SOCKS5 等协议)
+  const uriReg = /^(vmess|vless|ss|ssr|trojan|anytls|hysteria2?|hy2|tuic|wg|wireguard|amneziawg|awg|masque|masq|warp|socks5?):\/\//i;
   const uriLines = trimmed.split(/\r?\n/).map(l => l.trim()).filter(l => uriReg.test(l));
   if (uriLines.length > 0) {
     return uriLines;
@@ -1455,10 +1478,11 @@ async function fetchExtraContent(targetUrl, uaMode = "auto") {
       if (!res.ok) { logs.push(`${ua}: HTTP ${res.status}`); continue; }
       const text = await res.text();
       if (!text || text.trim().length < 16) { logs.push(`${ua}: 响应内容过短(${text.length}B)`); continue; }
-      const isYaml = /^proxies\s*:/m.test(text);
-      const parsed = parseSubscription(text);
+      const cleanText = text.replace(/^\uFEFF/, "");
+      const isYaml = /^\s*proxies\s*:/m.test(cleanText);
+      const parsed = parseSubscription(cleanText);
       if (parsed.length > 0 || isYaml) {
-        return { ok: true, content: text, isYaml, uaUsed: ua, nodeCount: parsed.length, userinfoRaw: res.headers.get("subscription-userinfo") || "" };
+        return { ok: true, content: cleanText, isYaml, uaUsed: ua, nodeCount: parsed.length, userinfoRaw: res.headers.get("subscription-userinfo") || "" };
       }
       const ct = res.headers.get("content-type") || "unknown";
       const snippet = text.replace(/\s+/g, " ").trim().slice(0, 60);
@@ -1784,9 +1808,9 @@ function extractNodeDisplayName(uri = "") {
 
 function getProtoTagClass(proto = "") {
   if (proto === "vmess") return "tag-vmess";
-  if (proto === "ss" || proto === "ssr" || proto === "wg" || proto === "wireguard" || proto === "warp") return "tag-ss";
+  if (proto === "ss" || proto === "ssr" || proto === "wg" || proto === "wireguard" || proto === "amneziawg" || proto === "awg" || proto === "warp") return "tag-ss";
   if (proto === "anytls") return "tag-anytls";
-  if (proto === "vless" || proto === "masque") return "tag-vless";
+  if (proto === "vless" || proto === "masque" || proto === "masq") return "tag-vless";
   if (proto === "hysteria2" || proto === "hy2") return "tag-hy2";
   if (proto === "trojan") return "tag-trojan";
   if (proto === "tuic") return "tag-tuic";
@@ -1898,7 +1922,7 @@ function renderExtraTabHtml(extraView = {}) {
 
     <div class="card">
       <div class="card-title">独立订阅专属客户端链接</div>
-      <div style="margin-bottom:10px;"><div class="meta-label">1. Mihomo / Clash Meta 原样 YAML 订阅 (完整保留策略组与新协议参数)：</div><div class="input-group"><input type="text" class="input-control" readonly id="extraClashUrlInput" value="${escapeHtmlAttr(clashUrl)}"><button class="btn btn-primary" onclick="copyText(document.getElementById('extraClashUrlInput').value)">复制 Mihomo</button></div></div>
+      <div style="margin-bottom:10px;"><div class="meta-label">1. Mihomo / Clash Meta / 小火箭 原样 YAML 订阅 (完整保留 WireGuard/AmneziaWG & MASQUE 参数)：</div><div class="input-group"><input type="text" class="input-control" readonly id="extraClashUrlInput" value="${escapeHtmlAttr(clashUrl)}"><button class="btn btn-primary" onclick="copyText(document.getElementById('extraClashUrlInput').value)">复制 Mihomo</button></div></div>
       <div style="margin-bottom:10px;"><div class="meta-label">2. 小火箭 Shadowrocket Base64 订阅：</div><div class="input-group"><input type="text" class="input-control" readonly id="extraB64UrlInput" value="${escapeHtmlAttr(b64Url)}"><button class="btn btn-default" onclick="copyText(document.getElementById('extraB64UrlInput').value)">复制 Base64</button></div></div>
       <div style="margin-bottom:10px;"><div class="meta-label">3. 通用明文节点订阅：</div><div class="input-group"><input type="text" class="input-control" readonly id="extraPlainUrlInput" value="${escapeHtmlAttr(subUrl)}"><button class="btn btn-default" onclick="copyText(document.getElementById('extraPlainUrlInput').value)">复制明文</button></div></div>
       <button class="btn btn-default" onclick="copyExtraNodes()">一键复制全部 ${nodes.length} 个独立订阅节点</button>
@@ -1963,7 +1987,7 @@ function renderExtraTabScript() {
       prefix: document.getElementById("extraPrefixInput").value
     });
     function protoCls(p) {
-      return ({ vmess: "tag-vmess", ss: "tag-ss", ssr: "tag-ss", wg: "tag-ss", wireguard: "tag-ss", warp: "tag-ss", anytls: "tag-anytls", vless: "tag-vless", masque: "tag-vless", hysteria2: "tag-hy2", hy2: "tag-hy2", trojan: "tag-trojan", tuic: "tag-tuic" })[p] || "tag-other";
+      return ({ vmess: "tag-vmess", ss: "tag-ss", ssr: "tag-ss", wg: "tag-ss", wireguard: "tag-ss", amneziawg: "tag-ss", awg: "tag-ss", warp: "tag-ss", anytls: "tag-anytls", vless: "tag-vless", masque: "tag-vless", masq: "tag-vless", hysteria2: "tag-hy2", hy2: "tag-hy2", trojan: "tag-trojan", tuic: "tag-tuic" })[p] || "tag-other";
     }
     function renderExtraNodesDom(details, nodes) {
       extraNodesCache = nodes || [];

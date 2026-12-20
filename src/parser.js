@@ -116,8 +116,11 @@ export function parseYamlProxies(yamlText) {
 
   const items = [];
   let curItem = [];
+  let itemIndent = -1;
   for (let line of proxyLines) {
-    if (/^\s*-\s+/.test(line)) {
+    const lineIndent = line.search(/\S/);
+    if (/^\s*-\s+/.test(line) && (itemIndent === -1 || lineIndent <= itemIndent)) {
+      if (itemIndent === -1) itemIndent = lineIndent;
       if (curItem.length > 0) items.push(curItem);
       curItem = [line];
     } else if (curItem.length > 0) {
@@ -202,10 +205,10 @@ export function parseYamlProxies(yamlText) {
  */
 export function parseSubscription(rawContent) {
   if (!rawContent || typeof rawContent !== "string") return [];
-  const trimmed = rawContent.trim();
+  const trimmed = rawContent.replace(/^\uFEFF/, "").trim();
 
   // A. 若包含 Clash 标记 "proxies:"
-  if (/^proxies\s*:/m.test(trimmed)) {
+  if (/^\s*proxies\s*:/m.test(trimmed)) {
     const list = parseYamlProxies(trimmed);
     const uris = [];
     for (const p of list) {
@@ -215,8 +218,8 @@ export function parseSubscription(rawContent) {
     return uris;
   }
 
-  // B. 尝试检测是否为直接的 URI 列表 (兼容 WARP / WireGuard / MASQUE / SOCKS5 等协议)
-  const uriReg = /^(vmess|vless|ss|ssr|trojan|anytls|hysteria2?|hy2|tuic|wg|wireguard|masque|warp|socks5?):\/\//i;
+  // B. 尝试检测是否为直接的 URI 列表 (兼容 WireGuard / AmneziaWG / MASQUE / WARP / SOCKS5 等协议)
+  const uriReg = /^(vmess|vless|ss|ssr|trojan|anytls|hysteria2?|hy2|tuic|wg|wireguard|amneziawg|awg|masque|masq|warp|socks5?):\/\//i;
   const uriLines = trimmed.split(/\r?\n/).map(l => l.trim()).filter(l => uriReg.test(l));
   if (uriLines.length > 0) {
     return uriLines;
