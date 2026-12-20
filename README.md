@@ -5,7 +5,7 @@
 
 **ParseFree** 是一个轻量级、无外部运行时依赖的 **Cloudflare Worker / Pages** 代理订阅抓取与格式转换服务。
 
-它能够自动订阅并抓取免费节点发布网站（如 `free.datiya.com`）每日更新的节点配置，智能提取各节点信息，并将其统一转换为纯文本标准节点链接列表（输出格式与通用客户端的节点分享链接完全一致），支持直接作为订阅源导入各类主流客户端。
+它能够自动订阅并抓取免费节点发布网站（如 `free.datiya.com` 与 `v2clash.blog/Link/{YYYYMMDD}-{clash.yaml|v2ray.txt}` 双源聚合）每日更新的节点配置，智能提取各节点信息，自动清理站点水印，并将其统一转换为纯文本标准节点链接列表（输出格式与通用客户端的节点分享链接完全一致），支持直接作为订阅源导入各类主流客户端。
 
 ---
 
@@ -214,7 +214,8 @@ npm run deploy
 | 接口 / 参数 | 完整示例 | 用途说明 |
 | :--- | :--- | :--- |
 | **Web 控制台** | `https://your-domain/?token=xxx` | 双 Tab 可视化面板（`?tab=extra` 直达独立订阅） |
-| **通用明文订阅** | `https://your-domain/sub?token=xxx` | 主免费源明文订阅（首节点带日标识） |
+| **通用明文订阅** | `https://your-domain/sub?token=xxx` | 主免费源明文订阅（默认 `Datiya + V2Clash` 双源聚合去重，首节点带日标识） |
+| **切换免费源渠道** | `https://your-domain/sub?provider=v2clash&token=xxx` | 指定主免费源渠道：`all`（默认双源聚合）/ `datiya` / `v2clash`（也可用 `FREE_SOURCE_PROVIDER` 环境变量） |
 | **Base64 订阅** | `https://your-domain/sub?b64=1&token=xxx` | 主免费源 Base64 订阅 |
 | **独立订阅 Mihomo YAML** | `https://your-domain/extra/clash?token=xxx` | 原样透传 Clash Meta YAML（含 `Subscription-Userinfo`） |
 | **独立订阅 小火箭 Base64** | `https://your-domain/extra/sub?b64=1&token=xxx` | 解析后的 Base64 节点列表（默认保留原名） |

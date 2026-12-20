@@ -5,6 +5,8 @@ import { renameExtraNodes } from "../src/renamer.js";
 import { parseTimeHm, computeDailyTargetMeta, parseSubscriptionUserinfo, formatDate, getBeijingDate } from "../src/utils.js";
 import { applyDateTemplate, handleExtraScheduledTask, handleAllExtraScheduledTasks } from "../src/extra-sub.js";
 import { listExtraConfigs, parseExtraUrlLines } from "../src/extra-registry.js";
+import { buildProviderSourceUrl } from "../src/free-sources.js";
+import { processAndRenameNodes } from "../src/renamer.js";
 import { buildExtraDashboardViews } from "../src/api.js";
 import { renderDashboardHtml } from "../src/ui.js";
 import vm from "vm";
@@ -349,6 +351,19 @@ async function runExtraTests() {
     const pickText = await pickSrcRes.text();
     assert(pickText.includes("WARP-1") && !pickText.includes("香港 Reality 01"), "source_idx=1 应仅输出第 2 条链接节点");
     console.log("8. ✓ 单订阅多行多链接解析、并发拉取、部分失败隔离与明细切换校验通过");
+
+    // 9. 每日免费源 v2clash.blog 规则与节点水印清理校验
+    assert.strictEqual(buildProviderSourceUrl("20261218", "clash", "v2clash"), "https://v2clash.blog/Link/20261218-clash.yaml");
+    assert.strictEqual(buildProviderSourceUrl("20261218", "v2ray", "v2clash"), "https://v2clash.blog/Link/20261218-v2ray.txt");
+    assert.strictEqual(buildProviderSourceUrl("20261218", "clash", "datiya"), "https://free.datiya.com/uploads/20261218-clash.yaml");
+    const watermarked = [
+      "ss://YWVz@1.1.1.1:443#" + encodeURIComponent("频道@test"),
+      "vless://u@2.2.2.2:443#" + encodeURIComponent("US美国(mibei77.com 米贝节点分享) (2)(v2clash.blog 2026-12.18更新)")
+    ];
+    const cleaned = processAndRenameNodes(watermarked, { sourceDate: "20261218" });
+    assert.strictEqual(decodeURIComponent(cleaned[0].split("#")[1]), "HOS Daily官方维护18");
+    assert.strictEqual(decodeURIComponent(cleaned[1].split("#")[1]), "HOS自动化线路 US美国 (2)");
+    console.log("9. ✓ v2clash.blog 免费源 URL 规则与节点水印清理校验通过");
 
     const rMultiDist = await distWorkerModule.fetch(new Request("http://localhost/extra/sub-2/sub?b64=1"), multiEnv, wm.ctx);
     const rMultiRoot = await rootWorkerModule.fetch(new Request("http://localhost/extra/sub-2/sub?b64=1"), multiEnv, wm.ctx);

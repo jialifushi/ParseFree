@@ -31,7 +31,19 @@ async function runTests() {
   assert(resSub.headers.get("X-Last-Request-Time"), "必须包含本次请求北京时间标头");
   assert(resSub.headers.get("X-Next-Request-Time"), "必须包含下次请求北京时间标头");
   assert(resSub.headers.get("X-Countdown-Seconds"), "必须包含倒计时秒数标头");
-  console.log("   ✓ 小火箭托管订阅标头与时间戳/倒计时标头验证通过");
+  assert(resSub.headers.get("X-Source-Providers"), "必须包含多免费源聚合来源标头");
+  console.log("   ✓ 小火箭托管订阅标头、时间戳/倒计时与多源聚合标头验证通过:", decodeURIComponent(resSub.headers.get("X-Source-Providers")));
+
+  // 1.2 验证单独切换 v2clash.blog 渠道 (?provider=v2clash) 及水印清理
+  const resV2Clash = await worker.fetch(new Request("http://localhost:8787/sub?provider=v2clash"), {});
+  assert.strictEqual(resV2Clash.status, 200, "v2clash 免费源状态码应为 200");
+  const v2cText = await resV2Clash.text();
+  const v2cLines = v2cText.split("\n").map(l => l.trim()).filter(Boolean);
+  assert(v2cLines.length > 0, "v2clash 应成功解析出节点");
+  const v2cSample = decodeURIComponent(v2cLines[1] || v2cLines[0]);
+  assert(!v2cSample.includes("v2clash.blog"), "节点名称中的 v2clash.blog 水印应已被清理");
+  assert(decodeURIComponent(resV2Clash.headers.get("X-Source-Providers") || "").startsWith("v2clash:"));
+  console.log("   ✓ v2clash.blog 免费源单独拉取与水印清理验证通过，节点数:", v2cLines.length);
 
   // 2. 验证普通节点前缀 (HOS自动化线路)
   const secondNode = lines[1];

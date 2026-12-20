@@ -3,22 +3,17 @@
  * 支持自动日期递增、失败重试间隔退避、失败期间自动回退最新有效数据与成功后锁定停止机制
  */
 
-import {
-  getBeijingDate,
-  formatDate,
-  DEFAULT_BASE_URL,
-  formatBeijingDateTime,
-  computeTimingMeta
-} from "./utils.js";
+import { getBeijingDate, formatDate, DEFAULT_BASE_URL, formatBeijingDateTime, computeTimingMeta } from "./utils.js";
+import { getActiveFreeProviders, buildProviderSourceUrl, probeFreeProvider, mergeMainSourceNodes } from "./free-sources.js";
 import { sendSuccessPush, sendAlertPush } from "./bark.js";
 
 export const DEFAULT_RETRY_INTERVAL_MINUTES = 10;
 
 // 内存中记录的最新状态缓存
 let memoryState = {
-  date: "", type: "clash", isTodayReady: false, targetUrl: "", content: "",
-  lastSuccessTime: 0, lastFailedTime: 0, lastRequestTime: 0, dataVersion: 1,
-  lastNotifiedSuccessDate: "", lastAlertSlots: []
+  date: "", type: "clash", provider: "all", isTodayReady: false, targetUrl: "", content: "",
+  parsedNodes: [], providerSources: [], lastSuccessTime: 0, lastFailedTime: 0, lastRequestTime: 0,
+  dataVersion: 1, lastNotifiedSuccessDate: "", lastAlertSlots: []
 };
 
 export const getCacheVersion = () => memoryState.dataVersion || 1;
@@ -52,6 +47,8 @@ function buildReturnData(result, retryCooldownMs) {
 }
 
 export function buildSourceUrl(dateStr, type = "clash", baseUrl = DEFAULT_BASE_URL) {
+  if (String(baseUrl || "").includes("v2clash.blog")) return buildProviderSourceUrl(dateStr, type, "v2clash");
+  if (!baseUrl || baseUrl === DEFAULT_BASE_URL) return buildProviderSourceUrl(dateStr, type, "datiya");
   const ext = type.toLowerCase() === "v2ray" ? "v2ray.txt" : "clash.yaml";
   return `${baseUrl}/uploads/${dateStr}-${ext}`;
 }
@@ -65,6 +62,7 @@ export async function getSavedConfig(env = {}) {
   return {
     mode: s.mode || env.SOURCE_MODE || "auto",
     type: s.type || env.SOURCE_TYPE || "clash",
+    provider: String(s.provider || env.FREE_SOURCE_PROVIDER || "all").toLowerCase(),
     manualUrl: s.manualUrl || env.CUSTOM_SOURCE_URL || "",
     retryInterval: Number(s.retryInterval || env.RETRY_INTERVAL_MINUTES) || DEFAULT_RETRY_INTERVAL_MINUTES,
     barkServer: s.barkServer || env.BARK_SERVER || "",
@@ -102,151 +100,86 @@ async function fetchValidContent(url) {
  * 每天00点后自动递增，失败按设定间隔重试，失败期间自动回退最新可用数据，成功后立刻停止探测
  */
 export async function resolveSubscriptionData({
-  requestedSource = "", requestedType = "", requestedInterval = null,
+  requestedSource = "", requestedType = "", requestedProvider = "", requestedInterval = null,
   forceRefresh = false, env = {}, ctx = null, triggerSource = "订阅拉取触发"
 }) {
   const savedConfig = await getSavedConfig(env);
   const type = (requestedType || savedConfig.type || "clash").toLowerCase();
+  const rawProvider = String(requestedProvider || savedConfig.provider || "all").toLowerCase();
+  const provider = ["all", "datiya", "v2clash"].includes(rawProvider) ? rawProvider : "all";
   const manualUrl = requestedSource || (savedConfig.mode === "manual" ? savedConfig.manualUrl : "");
   const retryMinutes = Math.max(1, Number(requestedInterval) || savedConfig.retryInterval || DEFAULT_RETRY_INTERVAL_MINUTES);
   const retryCooldownMs = retryMinutes * 60 * 1000;
 
   // 1. 手动模式：直接使用指定地址
   if (manualUrl) {
-    const res = await fetch(manualUrl, {
-      headers: { "User-Agent": "ClashforWindows/0.20.39", "Accept": "*/*" }
-    });
+    const res = await fetch(manualUrl, { headers: { "User-Agent": "ClashforWindows/0.20.39", "Accept": "*/*" } });
     if (!res.ok) throw new Error(`手动源获取失败 [HTTP ${res.status}]: ${manualUrl}`);
-    const content = await res.text();
-    const dateMatch = manualUrl.match(/(\d{8})/);
-    return buildReturnData({
-      content,
-      targetUrl: manualUrl,
-      sourceDate: dateMatch ? dateMatch[1] : "manual",
-      isToday: true,
-      mode: "manual",
-      type,
-      retryMinutes
-    }, retryCooldownMs);
+    const content = await res.text(), dateMatch = manualUrl.match(/(\d{8})/);
+    return buildReturnData({ content, parsedNodes: null, targetUrl: manualUrl, sourceDate: dateMatch ? dateMatch[1] : "manual", isToday: true, mode: "manual", type, provider: "manual", providerSources: [], retryMinutes }, retryCooldownMs);
   }
 
-  // 2. 自动模式：基于北京时间 (UTC+8) 的日期自动递增
-  const bjNow = getBeijingDate();
-  const todayStr = formatDate(bjNow);
-
-  // A. 今日数据已锁定：直接返回，完全停止探测
-  if (!forceRefresh && memoryState.isTodayReady && memoryState.date === todayStr && memoryState.type === type && memoryState.content) {
+  // 2. 自动模式：基于北京时间 (UTC+8) 的日期自动递增，支持 Datiya + V2Clash 双源聚合与 7 天回退
+  const bjNow = getBeijingDate(), todayStr = formatDate(bjNow);
+  if (!forceRefresh && memoryState.isTodayReady && memoryState.date === todayStr && memoryState.type === type && memoryState.provider === provider && memoryState.content) {
     return buildReturnData({
-      content: memoryState.content,
-      targetUrl: memoryState.targetUrl,
-      sourceDate: memoryState.date,
-      isToday: true,
-      mode: "auto",
-      type,
-      retryMinutes,
+      content: memoryState.content, parsedNodes: memoryState.parsedNodes, targetUrl: memoryState.targetUrl,
+      sourceDate: memoryState.date, isToday: true, mode: "auto", type, provider, providerSources: memoryState.providerSources, retryMinutes,
       statusMsg: "今日数据已锁定 (停止探测)"
     }, retryCooldownMs);
   }
 
-  // B. 检查失败重试冷却期：若刚失败不久且已有可用回退数据，则暂不重复探测，直接回退返回最新数据
   const timeSinceLastFail = Date.now() - memoryState.lastFailedTime;
-  const isCoolingDown = !forceRefresh && memoryState.lastFailedTime > 0 && timeSinceLastFail < retryCooldownMs;
-
-  if (isCoolingDown && memoryState.content) {
+  if (!forceRefresh && memoryState.lastFailedTime > 0 && timeSinceLastFail < retryCooldownMs && memoryState.content && memoryState.type === type && memoryState.provider === provider) {
     const waitSeconds = Math.ceil((retryCooldownMs - timeSinceLastFail) / 1000);
     return buildReturnData({
-      content: memoryState.content,
-      targetUrl: memoryState.targetUrl,
-      sourceDate: memoryState.date,
-      isToday: false,
-      mode: "auto",
-      type,
-      retryMinutes,
-      isCoolingDown: true,
+      content: memoryState.content, parsedNodes: memoryState.parsedNodes, targetUrl: memoryState.targetUrl,
+      sourceDate: memoryState.date, isToday: false, mode: "auto", type, provider, providerSources: memoryState.providerSources, retryMinutes, isCoolingDown: true,
       statusMsg: `今日源待发布，冷却重试中 (已回退，${waitSeconds} 秒后允许再次探测)`
     }, retryCooldownMs);
   }
 
-  // C. 发起对今日新源的探测
+  // C. 并发探测启用的全部免费源渠道（每个渠道独立尝试今日 + 前 7 日回退）
   const candidateTypes = type === "v2ray" ? ["v2ray", "clash"] : ["clash"];
-  for (const cType of candidateTypes) {
-    const todayUrl = buildSourceUrl(todayStr, cType);
-    const content = await fetchValidContent(todayUrl);
-    if (content) {
-      // 成功拿到今日新数据 -> 锁定状态，清空失败标记，停止后续探测
-      memoryState = {
-        date: todayStr,
-        type,
-        isTodayReady: true,
-        targetUrl: todayUrl,
-        content,
-        lastSuccessTime: Date.now(),
-        lastFailedTime: 0,
-        lastRequestTime: Date.now(),
-        dataVersion: memoryState.dataVersion || 1,
-        lastNotifiedSuccessDate: memoryState.lastNotifiedSuccessDate,
-        lastAlertSlots: memoryState.lastAlertSlots
-      };
+  const activeProviders = getActiveFreeProviders(provider);
+  const probeResults = await Promise.all(activeProviders.map(p => probeFreeProvider({ provider: p, todayStr, bjNow, candidateTypes, fetchFn: fetchValidContent, maxFallbackDays: 7 })));
+  const okResults = probeResults.filter(r => r.ok);
+
+  if (okResults.length > 0) {
+    const { nodes: mergedNodes, providerSources } = mergeMainSourceNodes(okResults);
+    const latestDate = okResults.map(r => r.date).sort().pop() || todayStr;
+    const hasToday = okResults.some(r => r.isToday);
+    const combinedTargetUrl = okResults.map(r => r.targetUrl).join(" | ");
+    const summaryParts = providerSources.map(s => `${s.name}(${s.date}${s.isToday ? "" : "回退"}:${s.nodeCount}个)`).join(" + ");
+    const statusMsg = hasToday ? `今日已更新 · ${summaryParts}` : `自动回退中 · ${summaryParts}`;
+    memoryState = {
+      date: latestDate, type, provider, isTodayReady: hasToday, targetUrl: combinedTargetUrl, content: okResults[0].content,
+      parsedNodes: mergedNodes, providerSources, lastSuccessTime: Date.now(), lastFailedTime: hasToday ? 0 : Date.now(), lastRequestTime: Date.now(),
+      dataVersion: memoryState.dataVersion || 1, lastNotifiedSuccessDate: memoryState.lastNotifiedSuccessDate, lastAlertSlots: memoryState.lastAlertSlots
+    };
+    if (hasToday) {
       bumpCacheVersion();
       if (memoryState.lastNotifiedSuccessDate !== todayStr) {
         memoryState.lastNotifiedSuccessDate = todayStr;
-        const already = await isAlreadyNotified(`success-${todayStr}`, 86400);
-        if (!already) {
-          const p = sendSuccessPush({ todayStr, sourceType: cType, triggerSource, env, savedConfig });
+        if (!(await isAlreadyNotified(`success-${todayStr}`, 86400))) {
+          const p = sendSuccessPush({ todayStr, sourceType: `${provider}/${type}`, triggerSource, env, savedConfig });
           if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(p); else await p;
         }
       }
-      return buildReturnData({
-        content,
-        targetUrl: todayUrl,
-        sourceDate: todayStr,
-        isToday: true,
-        mode: "auto",
-        type,
-        retryMinutes,
-        statusMsg: "今日数据已成功获取并锁定"
-      }, retryCooldownMs);
     }
+    return buildReturnData({ content: okResults[0].content, parsedNodes: mergedNodes, targetUrl: combinedTargetUrl, sourceDate: latestDate, isToday: hasToday, mode: "auto", type, provider, providerSources, retryMinutes, statusMsg }, retryCooldownMs);
   }
 
-  // D. 探测今日失败 -> 记录失败时间戳，启动间隔退避
+  // D. 全部渠道探测均失败 -> 记录失败时间戳并回退内存历史缓存
   memoryState.lastFailedTime = Date.now();
-
-  // 若已有历史有效数据，立即自动回退返回
   if (memoryState.content && memoryState.type === type) {
     return buildReturnData({
-      content: memoryState.content,
-      targetUrl: memoryState.targetUrl,
-      sourceDate: memoryState.date,
-      isToday: false,
-      mode: "auto",
-      type,
-      retryMinutes,
+      content: memoryState.content, parsedNodes: memoryState.parsedNodes, targetUrl: memoryState.targetUrl,
+      sourceDate: memoryState.date, isToday: false, mode: "auto", type, provider, providerSources: memoryState.providerSources, retryMinutes,
       statusMsg: `今日数据尚未上传，已自动回退使用 ${memoryState.date} 数据`
     }, retryCooldownMs);
   }
-
-  // E. 内存无数据时，向前回退探测前 1~7 天有效数据兜底
-  for (let offset = 1; offset <= 7; offset++) {
-    const pastDateStr = formatDate(new Date(bjNow.getTime() - offset * 86400000));
-    for (const cType of candidateTypes) {
-      const pastUrl = buildSourceUrl(pastDateStr, cType);
-      const content = await fetchValidContent(pastUrl);
-      if (content) {
-        memoryState = {
-          date: pastDateStr, type, isTodayReady: false, targetUrl: pastUrl, content,
-          lastSuccessTime: Date.now(), lastFailedTime: Date.now(), lastRequestTime: Date.now(),
-          dataVersion: memoryState.dataVersion || 1, lastNotifiedSuccessDate: memoryState.lastNotifiedSuccessDate, lastAlertSlots: memoryState.lastAlertSlots
-        };
-        return buildReturnData({
-          content, targetUrl: pastUrl, sourceDate: pastDateStr, isToday: false, mode: "auto", type, retryMinutes,
-          statusMsg: `已自动回退使用 ${pastDateStr} 最新有效数据`
-        }, retryCooldownMs);
-      }
-    }
-  }
-
-  throw new Error(`无法获取可用节点数据，探测今日 [${todayStr}] 及前 7 日源均无有效响应。`);
+  throw new Error(`无法获取可用节点数据，探测今日 [${todayStr}] 及前 7 日源 (${activeProviders.map(p => p.name).join("/")}) 均无有效响应。`);
 }
 
 /**

@@ -66,6 +66,7 @@ export default {
     // 2. 提取请求参数
     const requestedSource = searchParams.get("source") || searchParams.get("url") || "";
     const requestedType = searchParams.get("type") || ""; // clash | v2ray
+    const requestedProvider = (searchParams.get("provider") || "").toLowerCase(); // all | datiya | v2clash
     const requestedInterval = searchParams.get("retry_interval") || searchParams.get("interval") || null;
     const format = (searchParams.get("format") || "").toLowerCase();
     const isB64 = searchParams.get("b64") === "1" || searchParams.get("b64") === "true" || format === "base64" || format === "b64";
@@ -106,15 +107,10 @@ export default {
     try {
       // 4. 解析与获取订阅数据（智能日期状态机或手动模式）
       const data = await resolveSubscriptionData({
-        requestedSource,
-        requestedType,
-        requestedInterval,
-        forceRefresh,
-        env,
-        ctx,
+        requestedSource, requestedType, requestedProvider, requestedInterval, forceRefresh, env, ctx,
         triggerSource: isClientRequest ? "订阅拉取触发" : "控制台访问触发"
       });
-      let nodes = parseSubscription(data.content);
+      let nodes = Array.isArray(data.parsedNodes) && data.parsedNodes.length > 0 ? data.parsedNodes : parseSubscription(data.content);
 
       // 5. 广告宣传信息清洗与节点自定义重命名（首节点自动附带日部分）
       nodes = processAndRenameNodes(nodes, { firstName, prefix, sourceDate: data.sourceDate });
@@ -144,6 +140,7 @@ export default {
           "X-Total-Nodes": String(nodes.length),
           "X-Source-Date": encodeURIComponent(String(data.sourceDate || "unknown")),
           "X-Source-Type": encodeURIComponent(String(data.type)),
+          "X-Source-Providers": encodeURIComponent((data.providerSources || []).map(s => `${s.id}:${s.date}`).join(",")),
           "X-Last-Request-Time": encodeURIComponent(data.lastRequestTimeStr || ""),
           "X-Next-Request-Time": encodeURIComponent(data.nextRequestTimeStr || ""),
           "X-Countdown-Seconds": String(data.countdownSeconds || 0)
@@ -166,6 +163,7 @@ export default {
       const queryParts = [];
       if (auth.token) queryParts.push(`token=${encodeURIComponent(auth.token)}`);
       if (data.type === "v2ray") queryParts.push("type=v2ray");
+      if (data.provider && data.provider !== "all" && data.provider !== "manual") queryParts.push(`provider=${encodeURIComponent(data.provider)}`);
       if (requestedSource) queryParts.push(`source=${encodeURIComponent(requestedSource)}`);
       if (firstName !== DEFAULT_FIRST_NODE_NAME) queryParts.push(`first_name=${encodeURIComponent(firstName)}`);
       if (prefix !== DEFAULT_NODE_PREFIX) queryParts.push(`prefix=${encodeURIComponent(prefix)}`);
@@ -192,6 +190,8 @@ export default {
           isToday: data.isToday
         },
         barkConfig: savedConfig,
+        provider: data.provider || "all",
+        providerSources: data.providerSources || [],
         extraViews,
         activeTab
       });

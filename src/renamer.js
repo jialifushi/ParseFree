@@ -41,6 +41,15 @@ export function isAdvertisement(name = "", index = 0) {
  * @param {number} index 节点索引 (0 为首节点)
  * @param {Object} options 配置项 (firstName, prefix, sourceDate)
  */
+function cleanSourceWatermark(name = "") {
+  const cleaned = String(name || "")
+    .replace(/\([^)]*(?:v2clash\.blog|mibei\d*\.com|节点分享|更新)[^)]*\)/gi, "")
+    .replace(/（[^）]*(?:v2clash\.blog|mibei\d*\.com|节点分享|更新)[^）]*）/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned || String(name || "").trim();
+}
+
 export function formatNodeDisplayName(rawName = "", index = 0, {
   firstName = DEFAULT_FIRST_NODE_NAME,
   prefix = DEFAULT_NODE_PREFIX,
@@ -51,7 +60,6 @@ export function formatNodeDisplayName(rawName = "", index = 0, {
   // 首个节点或命中宣传广告特征的节点
   if (isAdvertisement(trimmed, index) || index === 0) {
     let baseName = (firstName || DEFAULT_FIRST_NODE_NAME).trim();
-    // 从 sourceDate 中提取 2 位日部分 (如 20261102 -> 02)
     const match = String(sourceDate).match(/(\d{4})(\d{2})(\d{2})/);
     if (match) {
       const dayStr = match[3];
@@ -62,11 +70,12 @@ export function formatNodeDisplayName(rawName = "", index = 0, {
     return baseName;
   }
 
-  // 普通节点：若尚未包含该前缀，则添加前缀
-  if (prefix && !trimmed.startsWith(prefix.trim())) {
-    return `${prefix}${trimmed}`;
+  // 普通节点：清理站点/日期水印后再添加前缀
+  const cleanName = cleanSourceWatermark(trimmed);
+  if (prefix && !cleanName.startsWith(prefix.trim())) {
+    return `${prefix}${cleanName}`;
   }
-  return trimmed;
+  return cleanName;
 }
 
 /**

@@ -6,11 +6,13 @@
 
 import { renderExtraTabButtons, renderExtraTabHtml } from "./ui-extra.js";
 import { renderExtraTabScript } from "./ui-extra-script.js";
+import { renderMainProviderSummaryHtml } from "./free-sources.js";
 
 export function renderDashboardHtml({
   subUrl, b64SubUrl, nodes, targetUrl, sourceDate, isToday, mode, type,
   authInfo = {}, renameOptions = {}, retryMinutes = 10, statusMsg = "",
-  timing = {}, barkConfig = {}, extraViews = [], extraView = null, activeTab = "main"
+  timing = {}, barkConfig = {}, provider = "all", providerSources = [],
+  extraViews = [], extraView = null, activeTab = "main"
 }) {
   const views = Array.isArray(extraViews) && extraViews.length > 0 ? extraViews : (extraView ? [extraView] : [{ id: "sub-1", name: "HOS WARP", configured: false, nodes: [] }]);
   const normalizedTab = activeTab === "extra" ? (views[0]?.id || "sub-1") : (activeTab || "main");
@@ -104,12 +106,18 @@ export function renderDashboardHtml({
         <div class="meta-item"><div class="meta-label">距离下一次请求倒计时</div><div class="meta-value" id="countdownBox" style="font-size: 14px; font-weight: 700; color: var(--el-color-primary); font-family: monospace;">计算中...</div></div>
       </div>
       <div class="meta-label">当前生效的上游源地址：</div>
-      <div style="font-size: 13px; color: var(--el-text-regular); font-family: monospace; word-break: break-all; margin-top: 4px;">${targetUrl}</div>
+      ${renderMainProviderSummaryHtml(providerSources, targetUrl)}
     </div>
 
     <!-- 2. 数据源模式设置与手动编辑卡片 -->
     <div class="card">
       <div class="card-title">数据源模式与探测间隔设置</div>
+      <div style="margin-bottom: 12px;">
+        <span style="font-size: 13px; font-weight: 600; margin-right: 12px;">免费源渠道：</span>
+        <label class="radio-label"><input type="radio" name="freeProvider" value="all" ${provider !== "datiya" && provider !== "v2clash" ? "checked" : ""} onchange="switchProvider('all')"> 双源聚合 (Datiya + V2Clash)</label>
+        <label class="radio-label"><input type="radio" name="freeProvider" value="datiya" ${provider === "datiya" ? "checked" : ""} onchange="switchProvider('datiya')"> 仅 Datiya</label>
+        <label class="radio-label"><input type="radio" name="freeProvider" value="v2clash" ${provider === "v2clash" ? "checked" : ""} onchange="switchProvider('v2clash')"> 仅 V2Clash</label>
+      </div>
       <div style="margin-bottom: 14px;">
         <span style="font-size: 13px; font-weight: 600; margin-right: 12px;">运行模式：</span>
         <label class="radio-label"><input type="radio" name="workMode" value="auto" ${isAutoMode ? "checked" : ""} onchange="switchMode('auto')"> 自动日期递增模式 (每日00点后自动更新)</label>
@@ -276,21 +284,10 @@ export function renderDashboardHtml({
       if (m === "auto") { const u = new URL(window.location.href); u.searchParams.delete("source"); u.searchParams.delete("mode"); window.location.href = u.toString(); }
     };
     const switchType = (t) => { const u = new URL(window.location.href); u.searchParams.set("type", t); window.location.href = u.toString(); };
-    const applyManualUrl = () => {
-      const val = document.getElementById("customInput").value.trim();
-      if (!val) return alert("请输入有效地址");
-      const u = new URL(window.location.href); u.searchParams.set("source", val); window.location.href = u.toString();
-    };
-    const applyInterval = () => {
-      const val = document.getElementById("intervalInput").value.trim();
-      const u = new URL(window.location.href); if (val) u.searchParams.set("retry_interval", val); window.location.href = u.toString();
-    };
-    const applyRenameOptions = () => {
-      const fn = document.getElementById("firstNameInput").value.trim(), p = document.getElementById("prefixInput").value, u = new URL(window.location.href);
-      if (fn) u.searchParams.set("first_name", fn); else u.searchParams.delete("first_name");
-      if (p) u.searchParams.set("prefix", p); else u.searchParams.delete("prefix");
-      window.location.href = u.toString();
-    };
+    const switchProvider = (p) => { const u = new URL(window.location.href); u.searchParams.set("provider", p); window.location.href = u.toString(); };
+    const applyManualUrl = () => { const val = document.getElementById("customInput").value.trim(); if (!val) return alert("请输入有效地址"); const u = new URL(window.location.href); u.searchParams.set("source", val); window.location.href = u.toString(); };
+    const applyInterval = () => { const val = document.getElementById("intervalInput").value.trim(); const u = new URL(window.location.href); if (val) u.searchParams.set("retry_interval", val); window.location.href = u.toString(); };
+    const applyRenameOptions = () => { const fn = document.getElementById("firstNameInput").value.trim(), p = document.getElementById("prefixInput").value, u = new URL(window.location.href); if (fn) u.searchParams.set("first_name", fn); else u.searchParams.delete("first_name"); if (p) u.searchParams.set("prefix", p); else u.searchParams.delete("prefix"); window.location.href = u.toString(); };
     ${renderExtraTabScript(views, normalizedTab)}
   </script>
 </body>
