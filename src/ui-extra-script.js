@@ -31,27 +31,26 @@ export function renderExtraTabScript(extraViews = [], activeTab = "main") {
       const n = countInputUrls(el.value);
       tip.innerText = n >= 2 ? ("已识别 " + n + " 个订阅链接（拉取后可在下方明细快速切换）") : (n === 1 ? "已识别 1 个链接" : "");
     }
+    const getDeletedIds = () => { try { const a = JSON.parse(localStorage.getItem("pf_extra_deleted") || "[]"); return Array.isArray(a) ? a : []; } catch (e) { return []; } };
+    const saveDeletedIds = (arr) => { try { localStorage.setItem("pf_extra_deleted", JSON.stringify([...new Set(arr)])); } catch (e) {} };
+    const cloneSrcList = (arr) => (Array.isArray(arr) ? arr.map(x => ({ ...x, nodes: [...(x.nodes || [])], nodeDetails: [...(x.nodeDetails || [])] })) : []);
+    const makeEmptySub = (id, name, sched = false, url = "") => ({ id, name, urlTemplate: url, uaMode: "auto", dateMode: "auto", scheduleEnabled: sched, scheduleTime: "21:30", firstName: "", prefix: "", nodes: [], nodeDetails: [], sources: [], configured: Boolean(url), fromEnv: false, fromKv: false, localModified: true });
+    const exportSubConfigs = () => extraSubs.map(x => ({ id: x.id, name: x.name, url: x.urlTemplate || x.url || "", uaMode: x.uaMode || "auto", dateMode: x.dateMode || "auto", scheduleEnabled: x.scheduleEnabled !== false, scheduleTime: x.scheduleTime || "21:30", firstName: x.firstName || "", prefix: x.prefix || "" }));
     function loadExtraSubsStore() {
       let localList = []; try { localList = JSON.parse(localStorage.getItem("pf_extra_subs") || "[]"); } catch (e) {}
       if (!Array.isArray(localList)) localList = [];
-      try {
-        const lg = JSON.parse(localStorage.getItem("pf_extra") || "null");
-        if (lg && lg.url && !localList.length) localList.push({ id: "sub-1", name: lg.name || "HOS WARP", urlTemplate: lg.url, scheduleEnabled: lg.scheduleEnabled !== false, scheduleTime: lg.scheduleTime || "21:30", dateMode: lg.dateMode || "auto", uaMode: lg.uaMode || "auto", firstName: lg.firstName || "", prefix: lg.prefix || "", nodes: [], nodeDetails: [], sources: [] });
-      } catch (e) {}
-      const merged = serverExtraSubs.map(sv => {
-        const hit = localList.find(it => it.id === sv.id), cloneSrcs = (arr) => (Array.isArray(arr) ? arr.map(x => ({ ...x, nodes: [...(x.nodes || [])], nodeDetails: [...(x.nodeDetails || [])] })) : []);
-        const svReady = Boolean(sv.configured || (sv.nodes && sv.nodes.length));
-        if (!hit) return { ...sv, nodes: [...(sv.nodes || [])], nodeDetails: [...(sv.nodeDetails || [])], sources: cloneSrcs(sv.sources) };
-        if (sv.fromEnv && svReady) return { ...sv, urlTemplate: sv.urlTemplate || hit.urlTemplate || hit.url || "", nodes: [...(sv.nodes || [])], nodeDetails: [...(sv.nodeDetails || [])], sources: cloneSrcs(sv.sources) };
-        return {
-          ...sv, urlTemplate: sv.urlTemplate || hit.urlTemplate || hit.url || "", name: sv.fromEnv ? (sv.name || hit.name) : (hit.name || sv.name),
-          nodes: (sv.nodes && sv.nodes.length) ? [...sv.nodes] : [...(hit.nodes || [])], nodeDetails: (sv.nodeDetails && sv.nodeDetails.length) ? [...sv.nodeDetails] : [...(hit.nodeDetails || [])],
-          sources: (sv.sources && sv.sources.length) ? cloneSrcs(sv.sources) : cloneSrcs(hit.sources),
-          sourceDate: sv.sourceDate || hit.sourceDate || "", uaUsed: sv.uaUsed || hit.uaUsed || "", targetUrl: sv.targetUrl || hit.targetUrl || "", userinfo: sv.userinfo || hit.userinfo || null
-        };
+      const deletedSet = new Set(getDeletedIds().map(x => String(x || "").toLowerCase()));
+      try { const lg = JSON.parse(localStorage.getItem("pf_extra") || "null"); if (lg && lg.url && !localList.length) localList.push({ ...makeEmptySub("sub-1", lg.name || "HOS WARP", lg.scheduleEnabled !== false, lg.url), scheduleTime: lg.scheduleTime || "21:30", dateMode: lg.dateMode || "auto", uaMode: lg.uaMode || "auto", firstName: lg.firstName || "", prefix: lg.prefix || "" }); } catch (e) {}
+      const hasAnyKv = serverExtraSubs.some(sv => sv.fromKv), merged = [];
+      serverExtraSubs.forEach(sv => {
+        const hit = localList.find(it => it.id === sv.id);
+        if (!sv.fromKv && !hit && deletedSet.has(String(sv.id || "").toLowerCase())) return;
+        const base = { ...sv, nodes: [...(sv.nodes || [])], nodeDetails: [...(sv.nodeDetails || [])], sources: cloneSrcList(sv.sources) };
+        if (sv.fromKv || !hit || (!hit.localModified && sv.fromEnv)) { merged.push(base); return; }
+        merged.push({ ...base, name: hit.name ?? sv.name, urlTemplate: hit.urlTemplate ?? hit.url ?? sv.urlTemplate ?? "", uaMode: hit.uaMode || sv.uaMode || "auto", dateMode: hit.dateMode || sv.dateMode || "auto", scheduleEnabled: hit.scheduleEnabled !== undefined ? hit.scheduleEnabled !== false : sv.scheduleEnabled !== false, scheduleTime: hit.scheduleTime || sv.scheduleTime || "21:30", firstName: hit.firstName !== undefined ? hit.firstName : (sv.firstName || ""), prefix: hit.prefix !== undefined ? hit.prefix : (sv.prefix || ""), localModified: Boolean(hit.localModified), nodes: (sv.nodes?.length && !hit.localModified) ? [...sv.nodes] : [...(hit.nodes || sv.nodes || [])], nodeDetails: (sv.nodeDetails?.length && !hit.localModified) ? [...sv.nodeDetails] : [...(hit.nodeDetails || sv.nodeDetails || [])], sources: (sv.sources?.length && !hit.localModified) ? cloneSrcList(sv.sources) : cloneSrcList(hit.sources || sv.sources), sourceDate: hit.sourceDate || sv.sourceDate || "", uaUsed: hit.uaUsed || sv.uaUsed || "", targetUrl: hit.targetUrl || sv.targetUrl || "", userinfo: hit.userinfo || sv.userinfo || null });
       });
-      localList.forEach(it => { if (it && it.id && !merged.some(m => m.id === it.id)) merged.push({ ...it, fromEnv: false }); });
-      if (!merged.length) merged.push({ id: "sub-1", name: "HOS WARP", urlTemplate: "", uaMode: "auto", dateMode: "auto", scheduleEnabled: true, scheduleTime: "21:30", firstName: "", prefix: "", nodes: [], nodeDetails: [], sources: [], fromEnv: false });
+      localList.forEach(it => { if (it && it.id && (!hasAnyKv || it.localModified) && !merged.some(m => m.id === it.id)) merged.push({ ...it, fromEnv: false }); });
+      if (!merged.length) merged.push({ ...makeEmptySub("sub-1", "HOS WARP", true), localModified: false });
       extraSubs = merged; if (!extraSubs.some(s => s.id === activeExtraId)) activeExtraId = extraSubs[0].id;
     }
     function persistExtraSubs() {
@@ -61,7 +60,8 @@ export function renderExtraTabScript(extraViews = [], activeTab = "main") {
         sourceDate: s.sourceDate || "", uaUsed: s.uaUsed || "", targetUrl: s.targetUrl || "", userinfo: s.userinfo || null,
         statusMsg: s.statusMsg || "", error: s.error || "", configured: Boolean(s.configured || s.urlTemplate || (s.nodes && s.nodes.length)),
         isToday: Boolean(s.isToday), isTodayLocked: Boolean(s.isTodayLocked), lastRequestTimeStr: s.lastRequestTimeStr || "-",
-        nextRequestTimeStr: s.nextRequestTimeStr || "-", countdownSeconds: Number(s.countdownSeconds || 0), fromEnv: Boolean(s.fromEnv),
+        nextRequestTimeStr: s.nextRequestTimeStr || "-", countdownSeconds: Number(s.countdownSeconds || 0),
+        fromEnv: Boolean(s.fromEnv), fromKv: Boolean(s.fromKv), localModified: Boolean(s.localModified),
         nodes: (s.nodes || []).slice(0, 500), nodeDetails: (s.nodeDetails || []).slice(0, 500),
         sources: (s.sources || []).map(src => ({ ...src, nodes: (src.nodes || []).slice(0, 200), nodeDetails: (src.nodeDetails || []).slice(0, 200) }))
       }));
@@ -71,13 +71,14 @@ export function renderExtraTabScript(extraViews = [], activeTab = "main") {
     function buildClientUrlsForSub(s) {
       const origin = window.location.origin, cur = new URL(window.location.href), q = new URLSearchParams();
       if (cur.searchParams.get("token")) q.set("token", cur.searchParams.get("token"));
-      const rawUrl = s.urlTemplate || s.url || "";
-      if (!s.fromEnv && rawUrl) q.set("extra_url", rawUrl); if (!s.fromEnv && s.name) q.set("extra_name", s.name);
-      if (s.uaMode && s.uaMode !== "auto") q.set("extra_ua", s.uaMode); if (s.dateMode && s.dateMode !== "auto") q.set("extra_mode", s.dateMode);
-      if (s.scheduleTime && s.scheduleTime !== "21:30") q.set("extra_time", s.scheduleTime); if (s.scheduleEnabled === false) q.set("extra_schedule", "0");
-      if (s.firstName) q.set("first_name", s.firstName); if (s.prefix) q.set("prefix", s.prefix);
-      const basePath = s.id ? "/extra/" + encodeURIComponent(s.id) : "/extra";
-      const qs = q.toString() ? "?" + q.toString() : "", qB = new URLSearchParams(q); qB.set("b64", "1");
+      const rawUrl = s.urlTemplate || s.url || "", needQuery = !s.fromKv && (Boolean(s.localModified) || !s.fromEnv);
+      if (needQuery) {
+        if (rawUrl) q.set("extra_url", rawUrl); if (s.name) q.set("extra_name", s.name);
+        if (s.uaMode && s.uaMode !== "auto") q.set("extra_ua", s.uaMode); if (s.dateMode && s.dateMode !== "auto") q.set("extra_mode", s.dateMode);
+        if (s.scheduleTime && s.scheduleTime !== "21:30") q.set("extra_time", s.scheduleTime); if (s.scheduleEnabled === false) q.set("extra_schedule", "0");
+        if (s.firstName) q.set("first_name", s.firstName); if (s.prefix) q.set("prefix", s.prefix);
+      }
+      const basePath = s.id ? "/extra/" + encodeURIComponent(s.id) : "/extra", qs = q.toString() ? "?" + q.toString() : "", qB = new URLSearchParams(q); qB.set("b64", "1");
       return { clashUrl: origin + basePath + "/clash" + qs, b64Url: origin + basePath + "/sub?" + qB.toString(), subUrl: origin + basePath + "/sub" + qs };
     }
     function renderExtraTabBar() {
@@ -164,11 +165,11 @@ export function renderExtraTabScript(extraViews = [], activeTab = "main") {
       const dm = document.querySelector('input[name="extraDateMode"][value="' + (s.dateMode === "fixed" ? "fixed" : "auto") + '"]'); if (dm) dm.checked = true;
       const um = document.querySelector('input[name="extraUaMode"][value="' + (["mihomo", "shadowrocket"].includes(s.uaMode) ? s.uaMode : "auto") + '"]'); if (um) um.checked = true;
       extraSchedOn = s.scheduleEnabled !== false; extraLeftSec = Number(s.countdownSeconds || 0); toggleExtraSchedule();
-      const delBtn = document.getElementById("extraDeleteBtn"); if (delBtn) delBtn.style.display = s.fromEnv ? "none" : "inline-block";
+      const delBtn = document.getElementById("extraDeleteBtn"); if (delBtn) delBtn.style.display = "inline-block";
       const urls = buildClientUrlsForSub(s);
-      document.getElementById("extraClashUrlInput").value = s.clashUrl || urls.clashUrl;
-      document.getElementById("extraB64UrlInput").value = s.b64Url || urls.b64Url;
-      document.getElementById("extraPlainUrlInput").value = s.subUrl || urls.subUrl;
+      document.getElementById("extraClashUrlInput").value = urls.clashUrl;
+      document.getElementById("extraB64UrlInput").value = urls.b64Url;
+      document.getElementById("extraPlainUrlInput").value = urls.subUrl;
       updateExtraUrlCount(); renderExtraSourceSwitcher(s);
     }
     function switchTab(tabId) {
@@ -193,23 +194,34 @@ export function renderExtraTabScript(extraViews = [], activeTab = "main") {
       firstName: document.getElementById("extraFirstNameInput").value.trim(),
       prefix: document.getElementById("extraPrefixInput").value
     });
-    function saveExtraLocalConfig() {
+    async function syncExtraSubsToServer() {
+      const u = new URL("/api/save-extra", window.location.href), sp = new URL(window.location.href).searchParams;
+      AUTH_QUERY_KEYS.forEach(k => { if (sp.get(k)) u.searchParams.set(k, sp.get(k)); });
+      const res = await fetch(u.toString(), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ extraSubs: exportSubConfigs(), deletedExtraIds: getDeletedIds() }) });
+      return res.json().catch(() => ({}));
+    }
+    const copyExtraSubsJson = () => copyText(JSON.stringify(exportSubConfigs().filter(x => Boolean(x.url))));
+    async function saveExtraConfig() {
       const s = extraSubs.find(it => it.id === activeExtraId); if (!s) return;
       const f = getExtraForm();
-      Object.assign(s, { name: f.name, urlTemplate: f.url, scheduleEnabled: f.scheduleEnabled, scheduleTime: f.scheduleTime, dateMode: f.dateMode, uaMode: f.uaMode, firstName: f.firstName, prefix: f.prefix, configured: Boolean(f.url || s.fromEnv) });
-      persistExtraSubs(); renderExtraTabBar(); renderActiveExtraPanel(); showToast("✓ 已保存订阅【" + s.name + "】至本地浏览器");
+      Object.assign(s, { name: f.name, urlTemplate: f.url, scheduleEnabled: f.scheduleEnabled, scheduleTime: f.scheduleTime, dateMode: f.dateMode, uaMode: f.uaMode, firstName: f.firstName, prefix: f.prefix, localModified: true, configured: Boolean(f.url || s.fromEnv || s.fromKv) });
+      saveDeletedIds(getDeletedIds().filter(id => id !== s.id)); persistExtraSubs(); renderExtraTabBar(); renderActiveExtraPanel();
+      try {
+        const d = await syncExtraSubsToServer();
+        if (d.kvBound) { extraSubs.forEach(x => { x.fromKv = true; x.localModified = false; }); persistExtraSubs(); renderActiveExtraPanel(); showToast("✓ 已保存订阅【" + s.name + "】并同步至云端 KV"); }
+        else showToast("✓ 已保存订阅【" + s.name + "】至本地（绑定 KV 可同步云端与定时）");
+      } catch (e) { showToast("✓ 已保存订阅【" + s.name + "】至本地浏览器"); }
     }
     function addExtraTab() {
-      const id = "local-" + Date.now();
-      extraSubs.push({ id, name: "新订阅 " + (extraSubs.length + 1), urlTemplate: "", uaMode: "auto", dateMode: "auto", scheduleEnabled: false, scheduleTime: "21:30", firstName: "", prefix: "", nodes: [], nodeDetails: [], sources: [], configured: false, fromEnv: false });
+      const id = "local-" + Date.now(); extraSubs.push(makeEmptySub(id, "新订阅 " + (extraSubs.length + 1), false));
       persistExtraSubs(); switchTab(id); setTimeout(() => document.getElementById("extraUrlInput")?.focus(), 50);
     }
-    function removeCurrentExtraTab() {
-      const s = extraSubs.find(it => it.id === activeExtraId); if (!s || s.fromEnv) return;
-      if (!confirm("确定删除本地订阅【" + (s.name || s.id) + "】吗？")) return;
-      extraSubs = extraSubs.filter(it => it.id !== s.id);
-      if (!extraSubs.length) extraSubs.push({ id: "sub-1", name: "HOS WARP", urlTemplate: "", uaMode: "auto", dateMode: "auto", scheduleEnabled: true, scheduleTime: "21:30", firstName: "", prefix: "", nodes: [], nodeDetails: [], sources: [], fromEnv: false });
-      persistExtraSubs(); switchTab(extraSubs[0].id); showToast("已删除该订阅");
+    async function removeCurrentExtraTab() {
+      const s = extraSubs.find(it => it.id === activeExtraId); if (!s || !confirm("确定删除订阅【" + (s.name || s.id) + "】吗？")) return;
+      saveDeletedIds([...getDeletedIds(), s.id]); extraSubs = extraSubs.filter(it => it.id !== s.id);
+      if (!extraSubs.length) extraSubs.push(makeEmptySub("sub-1", "HOS WARP", true));
+      persistExtraSubs(); switchTab(extraSubs[0].id);
+      try { const d = await syncExtraSubsToServer(); showToast(d.kvBound ? "✓ 已删除并同步至云端 KV" : "✓ 已删除该订阅（本机已生效）"); } catch (e) { showToast("✓ 已删除该订阅"); }
     }
     async function fetchExtraTabById(id, silent = false) {
       const s = extraSubs.find(it => it.id === id); if (!s) return false;
@@ -234,7 +246,7 @@ export function renderExtraTabScript(extraViews = [], activeTab = "main") {
     async function testExtraSub() {
       const s = extraSubs.find(it => it.id === activeExtraId); if (!s) return;
       const f = getExtraForm();
-      Object.assign(s, { name: f.name, urlTemplate: f.url, scheduleEnabled: f.scheduleEnabled, scheduleTime: f.scheduleTime, dateMode: f.dateMode, uaMode: f.uaMode, firstName: f.firstName, prefix: f.prefix });
+      Object.assign(s, { name: f.name, urlTemplate: f.url, scheduleEnabled: f.scheduleEnabled, scheduleTime: f.scheduleTime, dateMode: f.dateMode, uaMode: f.uaMode, firstName: f.firstName, prefix: f.prefix, localModified: true });
       persistExtraSubs(); await fetchExtraTabById(s.id, false);
     }
     async function fetchAllExtraTabs() {
@@ -262,15 +274,6 @@ export function renderExtraTabScript(extraViews = [], activeTab = "main") {
       document.getElementById("batchImportInput").value = ""; toggleBatchImport();
       let ok = 0; for (const id of addedIds) { if (await fetchExtraTabById(id, true)) ok++; }
       showToast("✓ 批量导入 " + addedIds.length + " 个订阅，成功拉取 " + ok + " 个");
-    }
-    function applyExtraToUrl() {
-      saveExtraLocalConfig();
-      const f = getExtraForm(), u = new URL(window.location.href); u.searchParams.set("tab", activeExtraId);
-      const setOrDel = (k, v) => v ? u.searchParams.set(k, v) : u.searchParams.delete(k);
-      setOrDel("extra_url", f.url); setOrDel("extra_name", f.name); setOrDel("extra_time", f.scheduleTime);
-      setOrDel("extra_schedule", f.scheduleEnabled ? "1" : "0"); setOrDel("extra_mode", f.dateMode);
-      setOrDel("extra_ua", f.uaMode); setOrDel("extra_first_name", f.firstName); setOrDel("extra_prefix", f.prefix);
-      window.location.href = u.toString();
     }
     function filterExtraNodes() {
       const kw = (document.getElementById("extraNodeFilter")?.value || "").trim().toLowerCase();

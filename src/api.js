@@ -3,7 +3,7 @@
  */
 
 import { handleScheduledTask, getSavedConfig, saveConfig } from "./manager.js";
-import { listExtraConfigs } from "./extra-registry.js";
+import { listExtraConfigs, normalizeSavedExtraSubs } from "./extra-registry.js";
 import { resolveExtraSubscription, handleAllExtraScheduledTasks, getExtraCacheVersion } from "./extra-sub.js";
 import { sendBarkNotification, sendExtraClientFetchPush } from "./bark.js";
 import { renameExtraNodes } from "./renamer.js";
@@ -83,6 +83,22 @@ export async function handleApiRequest({ request, pathname, searchParams, env, c
       }
     } catch (apiErr) {
       return jsonResponse({ success: false, error: "接口服务异常: " + apiErr.message }, 500);
+    }
+  }
+
+  // 2.5 保存独立订阅配置列表（绑定 PARSEFREE_KV 时跨设备/客户端/Cron 全局生效）
+  if (pathname === "/api/save-extra" && request.method === "POST") {
+    try {
+      const bodyJson = await request.json().catch(() => ({}));
+      const extraSubs = normalizeSavedExtraSubs(bodyJson.extraSubs || []);
+      const deletedExtraIds = Array.isArray(bodyJson.deletedExtraIds) ? [...new Set(bodyJson.deletedExtraIds.map(x => String(x || "").trim()).filter(Boolean))] : [];
+      const res = await saveConfig(env, { extraSubs, deletedExtraIds });
+      return jsonResponse({
+        success: Boolean(res.success), kvBound: Boolean(res.kvBound), savedCount: extraSubs.length,
+        message: res.kvBound ? `已保存 ${extraSubs.length} 个订阅至云端 KV` : "已保存至当前浏览器本地（绑定 PARSEFREE_KV 可同步云端与定时）"
+      }, res.success ? 200 : 500);
+    } catch (err) {
+      return jsonResponse({ success: false, error: "保存订阅失败: " + err.message }, 500);
     }
   }
 

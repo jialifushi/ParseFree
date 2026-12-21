@@ -36,7 +36,7 @@ export function normalizeExtraConfigItem(item = {}, index = 0) {
   return {
     id: sanitizeExtraId(item.id, `sub-${index + 1}`),
     name: String(item.name || fallbackName).trim() || fallbackName,
-    url: String(item.url || "").trim(),
+    url: String(item.url ?? item.urlTemplate ?? "").trim(),
     uaMode,
     dateMode,
     scheduleEnabled,
@@ -44,8 +44,27 @@ export function normalizeExtraConfigItem(item = {}, index = 0) {
     firstName: item.firstName !== undefined ? String(item.firstName) : "",
     prefix: item.prefix !== undefined ? String(item.prefix) : "",
     retryMinutes: Math.max(5, Number(item.retryMinutes || item.retryInterval) || DEFAULT_EXTRA_RETRY_MINUTES),
-    fromEnv: Boolean(item.fromEnv)
+    fromEnv: Boolean(item.fromEnv),
+    fromKv: Boolean(item.fromKv)
   };
+}
+
+/**
+ * 规范化保存到 KV 的自定义独立订阅列表
+ */
+export function normalizeSavedExtraSubs(rawList = []) {
+  if (!Array.isArray(rawList)) return [];
+  const list = [];
+  const seen = new Set();
+  rawList.forEach((it, idx) => {
+    if (!it || typeof it !== "object") return;
+    const norm = normalizeExtraConfigItem({ ...it, url: it.url ?? it.urlTemplate ?? "", fromEnv: false, fromKv: true }, idx);
+    const key = norm.id.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    list.push(norm);
+  });
+  return list;
 }
 
 /**
@@ -112,10 +131,43 @@ export function listExtraConfigs(env = {}, savedConfig = {}) {
     }, i - 1, true);
   }
 
+  const envItems = [...items];
+  if (Array.isArray(savedConfig.extraSubs)) {
+    const merged = [];
+    const mergedIds = new Set();
+    const deletedSet = new Set((Array.isArray(savedConfig.deletedExtraIds) ? savedConfig.deletedExtraIds : []).map(x => String(x || "").trim().toLowerCase()).filter(Boolean));
+    for (const kvItem of normalizeSavedExtraSubs(savedConfig.extraSubs)) {
+      const k = kvItem.id.toLowerCase();
+      if (mergedIds.has(k)) continue;
+      mergedIds.add(k);
+      merged.push(kvItem);
+    }
+    for (const envItem of envItems) {
+      const k = envItem.id.toLowerCase();
+      if (mergedIds.has(k) || deletedSet.has(k)) continue;
+      mergedIds.add(k);
+      merged.push(envItem);
+    }
+    if (merged.length === 0) {
+      return [normalizeExtraConfigItem({ id: "sub-1", name: DEFAULT_EXTRA_NAME, url: "", fromEnv: false, fromKv: false }, 0)];
+    }
+    return merged;
+  }
+
   if (items.length === 0) {
-    return [normalizeExtraConfigItem({ id: "sub-1", name: DEFAULT_EXTRA_NAME, url: "", fromEnv: false }, 0)];
+    return [normalizeExtraConfigItem({ id: "sub-1", name: DEFAULT_EXTRA_NAME, url: "", fromEnv: false, fromKv: false }, 0)];
   }
   return items;
+}
+
+/**
+ * 精确按 ID 查找独立订阅配置（未命中返回 null）
+ */
+export function findExactExtraConfigById(id = "", env = {}, savedConfig = {}) {
+  const raw = String(id || "").trim().toLowerCase();
+  if (!raw) return null;
+  const mapped = /^\d+$/.test(raw) ? `sub-${raw}` : raw;
+  return listExtraConfigs(env, savedConfig).find(it => it.id.toLowerCase() === raw || it.id.toLowerCase() === mapped) || null;
 }
 
 /**

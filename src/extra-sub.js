@@ -7,7 +7,7 @@ import { getBeijingDate, formatDate, formatBeijingDateTime, parseTimeHm, compute
 import { parseSubscription } from "./parser.js";
 import { getSavedConfig, isAlreadyNotified } from "./manager.js";
 import { sendExtraSuccessPush, sendExtraAlertPush } from "./bark.js";
-import { DEFAULT_EXTRA_TIME, DEFAULT_EXTRA_NAME, DEFAULT_EXTRA_RETRY_MINUTES, parseExtraBool, listExtraConfigs, findExtraConfigById, parseExtraUrlLines } from "./extra-registry.js";
+import { DEFAULT_EXTRA_TIME, DEFAULT_EXTRA_NAME, DEFAULT_EXTRA_RETRY_MINUTES, parseExtraBool, listExtraConfigs, findExtraConfigById, findExactExtraConfigById, parseExtraUrlLines } from "./extra-registry.js";
 
 export const EXTRA_UA_MAP = {
   mihomo: "clash-verge/v2.2.3 mihomo/1.19.2",
@@ -104,7 +104,7 @@ function buildExtraResponse(base, cfg, stateRef) {
   const nowMs = Date.now();
   const timing = computeDailyTargetMeta({ targetTimeStr: cfg.scheduleTime, isTodayLocked: Boolean(base.isTodayLocked), lastFailedTime: stateRef.lastFailedTime || 0, retryCooldownMs: cfg.retryMinutes * 60 * 1000, nowMs });
   return {
-    ...base, id: cfg.id, fromEnv: Boolean(cfg.fromEnv), name: cfg.name, urlTemplate: cfg.url,
+    ...base, id: cfg.id, fromEnv: Boolean(cfg.fromEnv), fromKv: Boolean(cfg.fromKv), name: cfg.name, urlTemplate: cfg.url,
     uaMode: cfg.uaMode, dateMode: cfg.dateMode, scheduleEnabled: cfg.scheduleEnabled,
     scheduleTime: timing.targetTimeStr, retryMinutes: cfg.retryMinutes, firstName: cfg.firstName, prefix: cfg.prefix,
     nodes: Array.isArray(base.nodes) ? base.nodes : (base.rawContent ? parseSubscription(base.rawContent) : []),
@@ -200,11 +200,13 @@ export async function resolveExtraSubscription({
   requestedSourceIdx = null, forceRefresh = false, isCron = false, triggerSource = "访问触发", env = {}, ctx = null
 } = {}) {
   const savedConfig = await getSavedConfig(env);
-  const envCfg = findExtraConfigById(requestedId, env, savedConfig);
-  const isCustomLocal = requestedId && String(requestedId).startsWith("local-");
-  const baseCfg = isCustomLocal
-    ? { id: String(requestedId), name: DEFAULT_EXTRA_NAME, url: "", uaMode: "auto", dateMode: "auto", scheduleEnabled: false, scheduleTime: DEFAULT_EXTRA_TIME, firstName: "", prefix: "", retryMinutes: DEFAULT_EXTRA_RETRY_MINUTES, fromEnv: false }
-    : envCfg;
+  const exactCfg = requestedId ? findExactExtraConfigById(requestedId, env, savedConfig) : null;
+  const isCustomLocal = Boolean(requestedId && String(requestedId).startsWith("local-"));
+  const baseCfg = exactCfg
+    ? exactCfg
+    : (isCustomLocal
+      ? { id: String(requestedId), name: DEFAULT_EXTRA_NAME, url: "", uaMode: "auto", dateMode: "auto", scheduleEnabled: false, scheduleTime: DEFAULT_EXTRA_TIME, firstName: "", prefix: "", retryMinutes: DEFAULT_EXTRA_RETRY_MINUTES, fromEnv: false, fromKv: false }
+      : findExtraConfigById(requestedId, env, savedConfig));
   const cfg = {
     ...baseCfg,
     url: String(requestedUrl || baseCfg.url || "").trim(),

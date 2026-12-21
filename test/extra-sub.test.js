@@ -311,6 +311,7 @@ async function runExtraTests() {
     });
     assert(html.includes("HOS WARP") && html.includes("备用WARP") && html.includes("batchImportBox") && html.includes("addExtraTab"));
     assert(html.includes("<textarea") && html.includes("extraSourceTabs") && html.includes("selectExtraSource") && html.includes("updateExtraUrlCount"));
+    assert(html.includes("保存订阅配置") && !html.includes("应用参数到当前网址") && !html.includes("applyExtraToUrl"), "应统一为唯一保存订阅配置按钮");
     assert(!html.includes("全部合并"), "独立订阅面板不应出现全部合并混排按钮");
     const sm = html.match(/<script>([\s\S]*?)<\/script>/);
     assert(sm, "页面应包含内联 script");
@@ -450,6 +451,72 @@ async function runExtraTests() {
     assert.strictEqual(rMultiRoot.status, 200);
     await wm.flush();
     console.log("7. ✓ 多订阅注册表、独立ID路由、联合定时任务、多Tab SSR渲染与JS语法校验通过");
+
+    // 10. 统一保存按钮 /api/save-extra KV 云端持久化、自定义 local-* 生效与删除防复活验证
+    const kvStore = new Map();
+    const fakeKv = {
+      async get(k, opts) { const v = kvStore.get(k); if (!v) return null; return opts && opts.type === "json" ? JSON.parse(v) : v; },
+      async put(k, v) { kvStore.set(k, String(v)); }
+    };
+    const kvEnv = { ...multiEnv, PARSEFREE_KV: fakeKv };
+
+    const noKvSave = await worker.fetch(new Request("http://localhost/api/save-extra", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ extraSubs: [{ id: "sub-1", name: "改名后", url: "https://meta.test/{YYYYMMDD}.yaml" }], deletedExtraIds: [] })
+    }), multiEnv, wm.ctx);
+    const noKvJson = await noKvSave.json();
+    assert.strictEqual(noKvSave.status, 200);
+    assert.strictEqual(noKvJson.success, true);
+    assert.strictEqual(noKvJson.kvBound, false, "未绑定 KV 时应返回 kvBound: false");
+
+    const kvSave = await worker.fetch(new Request("http://localhost/api/save-extra", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        extraSubs: [
+          { id: "sub-1", name: "HOS WARP 已改名", url: "https://meta.test/{YYYYMMDD}.yaml", uaMode: "mihomo", dateMode: "auto", scheduleEnabled: false, scheduleTime: "20:00", firstName: "首节点", prefix: "前缀-" },
+          { id: "local-custom-1", name: "我的机场", url: "https://clash-ua-only.test/sub?token=20250101abc", uaMode: "mihomo", dateMode: "fixed", scheduleEnabled: false, scheduleTime: "22:00", firstName: "", prefix: "" }
+        ],
+        deletedExtraIds: ["sub-2"]
+      })
+    }), kvEnv, wm.ctx);
+    const kvSaveJson = await kvSave.json();
+    assert.strictEqual(kvSaveJson.success, true);
+    assert.strictEqual(kvSaveJson.kvBound, true);
+    assert.strictEqual(kvSaveJson.savedCount, 2);
+
+    const savedViews = await buildExtraDashboardViews({ baseUrl: "http://localhost", authToken: "", searchParams: new URLSearchParams(), env: kvEnv, ctx: wm.ctx });
+    assert.strictEqual(savedViews.length, 2, "已删的 sub-2 不得复活，应严格返回 KV 中保存的 2 个订阅");
+    assert.strictEqual(savedViews[0].name, "HOS WARP 已改名");
+    assert.strictEqual(savedViews[0].fromKv, true);
+    assert.strictEqual(savedViews[0].scheduleEnabled, false);
+    assert.strictEqual(savedViews[0].scheduleTime, "20:00");
+    assert.strictEqual(savedViews[0].firstName, "首节点");
+    assert.strictEqual(savedViews[0].prefix, "前缀-");
+    assert.strictEqual(savedViews[1].id, "local-custom-1");
+    assert.strictEqual(savedViews[1].name, "我的机场");
+    assert.strictEqual(savedViews[1].dateMode, "fixed");
+
+    const kvSub1 = await worker.fetch(new Request("http://localhost/extra/sub-1/sub"), kvEnv, wm.ctx);
+    const kvSub1Text = await kvSub1.text();
+    assert(kvSub1Text.includes(encodeURIComponent("首节点")) && kvSub1Text.includes(encodeURIComponent("前缀-")), "KV 保存的改名规则应直接在 /extra/sub-1/sub 生效");
+
+    const kvLocal = await worker.fetch(new Request("http://localhost/extra/local-custom-1/sub"), kvEnv, wm.ctx);
+    const kvLocalText = await kvLocal.text();
+    assert.strictEqual(kvLocal.status, 200);
+    assert(kvLocalText.includes("WARP-1"), "KV 保存的 local-* 订阅无需 URL 参数即可直接拉取");
+
+    const kvDelRes = await worker.fetch(new Request("http://localhost/api/save-extra", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        extraSubs: [{ id: "local-custom-1", name: "我的机场", url: "https://clash-ua-only.test/sub?token=20250101abc" }],
+        deletedExtraIds: ["sub-1", "sub-2"]
+      })
+    }), kvEnv, wm.ctx);
+    assert.strictEqual((await kvDelRes.json()).savedCount, 1);
+    const afterDelViews = await buildExtraDashboardViews({ baseUrl: "http://localhost", authToken: "", searchParams: new URLSearchParams(), env: kvEnv, ctx: wm.ctx });
+    assert.strictEqual(afterDelViews.length, 1);
+    assert.strictEqual(afterDelViews[0].id, "local-custom-1", "删除 sub-1 后刷新不得复活");
+    console.log("10. ✓ /api/save-extra KV 云端持久化、自定义 local-* 路由与删除防复活校验通过");
   } finally {
     globalThis.fetch = origFetch;
   }

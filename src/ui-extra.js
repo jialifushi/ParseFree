@@ -164,13 +164,13 @@ export function renderExtraTabHtml(extraViews = [], activeTab = "main") {
         <div><div class="meta-label">普通节点前缀 (可选，默认留空保留原名)：</div><input type="text" class="input-control" id="extraPrefixInput" value="${escapeHtmlAttr(prefix)}" placeholder="留空则完全保持原始名称" style="width:100%;"></div>
       </div>
       <div style="background:#f0f9eb;border:1px solid #e1f3d8;border-radius:4px;padding:8px 12px;font-size:12px;color:#67c23a;margin-bottom:12px;line-height:1.5;">
-        <strong>多订阅免 KV & 复用 Bark：</strong>后台多订阅可配置 <code>EXTRA_SUB_URL</code> / <code>EXTRA_SUB_URL_2..10</code> 或 <code>EXTRA_SUBS_JSON</code>；网页添加的订阅自动缓存在浏览器本地并可切换 Tab 查看！
+        <strong>统一保存说明：</strong>点击【保存订阅配置】即可保存当前全部订阅的名称、链接、日期模式、模拟 UA、定时与重命名设置。已绑定 <code>PARSEFREE_KV</code> 自动同步云端（跨设备、客户端链接与定时任务全生效）；未绑定时本机持久生效，也可复制 <code>EXTRA_SUBS_JSON</code> 粘贴到 CF 环境变量。
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button type="button" class="btn btn-primary" onclick="testExtraSub()">立即手动拉取并预览</button>
-        <button type="button" class="btn btn-default" onclick="saveExtraLocalConfig()">保存当前订阅</button>
-        <button type="button" class="btn btn-default" onclick="applyExtraToUrl()">应用参数到当前网址</button>
-        <button type="button" class="btn btn-default" id="extraDeleteBtn" style="${extraView.fromEnv ? "display:none;" : "color:#f56c6c;border-color:#fbc4c4;"}" onclick="removeCurrentExtraTab()">删除此订阅</button>
+        <button type="button" class="btn btn-primary" onclick="saveExtraConfig()">保存订阅配置</button>
+        <button type="button" class="btn btn-default" onclick="testExtraSub()">立即手动拉取并预览</button>
+        <button type="button" class="btn btn-default" onclick="copyExtraSubsJson()">复制 EXTRA_SUBS_JSON</button>
+        <button type="button" class="btn btn-default" id="extraDeleteBtn" style="color:#f56c6c;border-color:#fbc4c4;" onclick="removeCurrentExtraTab()">删除此订阅</button>
       </div>
     </div>
 

@@ -69,7 +69,9 @@ export async function getSavedConfig(env = {}) {
     barkKey: s.barkKey || env.BARK_KEY || "",
     notifySuccess: s.notifySuccess !== undefined ? Boolean(s.notifySuccess) : (env.BARK_NOTIFY_SUCCESS !== "0"),
     notifyAlert: s.notifyAlert !== undefined ? Boolean(s.notifyAlert) : (env.BARK_NOTIFY_ALERT !== "0"),
-    notifyDevice: s.notifyDevice !== undefined ? Boolean(s.notifyDevice) : (env.BARK_NOTIFY_DEVICE !== "0")
+    notifyDevice: s.notifyDevice !== undefined ? Boolean(s.notifyDevice) : (env.BARK_NOTIFY_DEVICE !== "0"),
+    extraSubs: Array.isArray(s.extraSubs) ? s.extraSubs : null,
+    deletedExtraIds: Array.isArray(s.deletedExtraIds) ? s.deletedExtraIds : []
   };
 }
 
