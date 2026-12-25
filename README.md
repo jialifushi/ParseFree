@@ -207,6 +207,19 @@ npm run deploy
 
 - **协议兼容**：除 `VMess` / `VLESS Reality` / `Hysteria2` / `Trojan` / `TUIC` / `AnyTLS` / `SS` 外，现已完整支持 `WARP` / `WireGuard` (`wg://`, `wireguard://`, Clash `type: wireguard`)、`AmneziaWG` (`amnezia-wg-option`, `amneziawg://`, `awg://`)、`MASQUE` (`type: masque`, `masque://`, `masq://`)、`SOCKS5` 与 URL-safe / 换行 / 缺省 `=` 的 Base64 订阅解码。
 
+### 跨设备保存独立订阅（绑定 PARSEFREE_KV）
+
+网页端修改 `HOS WARP`、新增或删除的订阅默认保存在**当前浏览器本地**，不绑定 KV 时换设备/换浏览器不会出现。如需**跨设备同步**并让客户端订阅链接与定时任务全部生效，请按以下任一方式配置：
+
+1. **方式一：绑定 KV 命名空间（推荐，网页改完即同步）**
+   - 打开 Cloudflare 控制台 → **Workers & Pages** → 选择你的项目 → **设置（Settings）** → **绑定（Bindings）** → **添加（Add）** → **KV 命名空间（KV Namespace）**。
+   - 变量名填写 `PARSEFREE_KV`，选择或新建一个 KV 命名空间，点击保存。
+   - **重新部署**一次项目（Deployments → Retry / 重试部署，或推送新提交）。
+   - 部署完成后打开网页，顶部会出现绿色「已绑定 PARSEFREE_KV」提示；在原设备上再点一次【保存订阅配置】即可把现有订阅同步到云端（KV 全球同步最多约需 60 秒）。
+   - 本地 `wrangler.toml` 部署可取消其中 `[[kv_namespaces]]` 注释并填入命名空间 `id`。
+2. **方式二：使用 `EXTRA_SUBS_JSON` 环境变量（无需 KV）**
+   - 在网页端点击【复制 EXTRA_SUBS_JSON】，将内容粘贴到项目的环境变量 `EXTRA_SUBS_JSON` 中并重新部署；之后每次增删改需重新复制更新该变量。
+
 ---
 
 ## 📡 订阅接口与参数详解

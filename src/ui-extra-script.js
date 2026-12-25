@@ -3,13 +3,13 @@
  * 支持单订阅多行粘贴多条链接、节点明细内多链接快速切换预览、本地持久化 (pf_extra_subs) 与批量导入
  */
 
-export function renderExtraTabScript(extraViews = [], activeTab = "main") {
+export function renderExtraTabScript(extraViews = [], activeTab = "main", kvBound = false) {
   const safeJson = JSON.stringify(Array.isArray(extraViews) ? extraViews : []).replace(/</g, "\\u003c");
   const safeActive = JSON.stringify(String(activeTab || "main")).replace(/</g, "\\u003c");
   return `
     const serverExtraSubs = ${safeJson};
     const EXTRA_URL_KEYS = ["extra_url", "extra_name", "extra_time", "extra_schedule", "extra_mode", "extra_ua", "extra_first_name", "extra_prefix", "extra_refresh"];
-    const AUTH_QUERY_KEYS = ["token", "key", "auth", "pwd", "password", "user", "username"];
+    const AUTH_QUERY_KEYS = ["token", "key", "auth", "pwd", "password", "user", "username"]; const serverKvBound = ${kvBound ? "true" : "false"};
     let activeTabId = ${safeActive}, activeSourceIdx = 0;
     let activeExtraId = (activeTabId !== "main" && serverExtraSubs.some(s => s.id === activeTabId)) ? activeTabId : (serverExtraSubs[0]?.id || "sub-1");
     let extraSubs = [], extraLeftSec = Number(document.getElementById("extraCountdownBox")?.dataset?.sec || 0);
@@ -209,8 +209,8 @@ export function renderExtraTabScript(extraViews = [], activeTab = "main") {
       try {
         const d = await syncExtraSubsToServer();
         if (d.kvBound) { extraSubs.forEach(x => { x.fromKv = true; x.localModified = false; }); persistExtraSubs(); renderActiveExtraPanel(); showToast("✓ 已保存订阅【" + s.name + "】并同步至云端 KV"); }
-        else showToast("✓ 已保存订阅【" + s.name + "】至本地（绑定 KV 可同步云端与定时）");
-      } catch (e) { showToast("✓ 已保存订阅【" + s.name + "】至本地浏览器"); }
+        else alert("已保存订阅【" + s.name + "】到本浏览器。\\n注意：当前未绑定 PARSEFREE_KV，换设备不会出现。请按页面顶部橙色提示绑定 KV，或复制 EXTRA_SUBS_JSON 填入环境变量。");
+      } catch (e) { if (!serverKvBound) alert("已保存订阅【" + s.name + "】到本浏览器。\\n注意：当前未绑定 PARSEFREE_KV，换设备不会出现。请按页面顶部橙色提示绑定 KV，或复制 EXTRA_SUBS_JSON 填入环境变量。"); else showToast("✓ 已保存订阅【" + s.name + "】至本地浏览器"); }
     }
     function addExtraTab() {
       const id = "local-" + Date.now(); extraSubs.push(makeEmptySub(id, "新订阅 " + (extraSubs.length + 1), false));

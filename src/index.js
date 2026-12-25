@@ -202,7 +202,8 @@ export default {
         isDisabled: Boolean(data.isDisabled),
         providerSources: renamedProviderSources,
         extraViews,
-        activeTab
+        activeTab,
+        kvBound: Boolean((env.PARSEFREE_KV || env.KV) && typeof (env.PARSEFREE_KV || env.KV).put === "function")
       });
 
       const response = new Response(html, {

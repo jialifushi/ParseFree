@@ -12,7 +12,7 @@ export function renderDashboardHtml({
   subUrl, b64SubUrl, nodes, targetUrl, sourceDate, isToday, mode, type,
   authInfo = {}, renameOptions = {}, retryMinutes = 10, statusMsg = "",
   timing = {}, barkConfig = {}, provider = "all", selectedProviders = ["datiya", "v2clash"], isDisabled = false, providerSources = [],
-  extraViews = [], extraView = null, activeTab = "main"
+  extraViews = [], extraView = null, activeTab = "main", kvBound = false
 }) {
   const views = Array.isArray(extraViews) && extraViews.length > 0 ? extraViews : (extraView ? [extraView] : [{ id: "sub-1", name: "HOS WARP", configured: false, nodes: [] }]);
   const normalizedTab = activeTab === "extra" ? (views[0]?.id || "sub-1") : (activeTab || "main");
@@ -197,7 +197,7 @@ export function renderDashboardHtml({
     <!-- 6. 节点列表预览卡片 -->
     ${renderMainNodePreviewCardHtml(nodes, providerSources, isDisabled)}
     </div>
-    <div id="tabPanelExtra" style="${isExtraActive ? "" : "display:none;"}">${renderExtraTabHtml(views, normalizedTab)}</div>
+    <div id="tabPanelExtra" style="${isExtraActive ? "" : "display:none;"}">${renderExtraTabHtml(views, normalizedTab, kvBound)}</div>
   </div>
 
   <script>
@@ -281,7 +281,7 @@ export function renderDashboardHtml({
     const applyInterval = () => { const val = document.getElementById("intervalInput").value.trim(); const u = new URL(window.location.href); if (val) u.searchParams.set("retry_interval", val); window.location.href = u.toString(); };
     const applyRenameOptions = () => { const fn = document.getElementById("firstNameInput").value.trim(), p = document.getElementById("prefixInput").value, u = new URL(window.location.href); if (fn) u.searchParams.set("first_name", fn); else u.searchParams.delete("first_name"); if (p) u.searchParams.set("prefix", p); else u.searchParams.delete("prefix"); window.location.href = u.toString(); };
     ${renderMainPreviewScript(nodes, providerSources)}
-    ${renderExtraTabScript(views, normalizedTab)}
+    ${renderExtraTabScript(views, normalizedTab, kvBound)}
   </script>
 </body>
 </html>`;

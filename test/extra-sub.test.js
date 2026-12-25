@@ -516,7 +516,27 @@ async function runExtraTests() {
     const afterDelViews = await buildExtraDashboardViews({ baseUrl: "http://localhost", authToken: "", searchParams: new URLSearchParams(), env: kvEnv, ctx: wm.ctx });
     assert.strictEqual(afterDelViews.length, 1);
     assert.strictEqual(afterDelViews[0].id, "local-custom-1", "删除 sub-1 后刷新不得复活");
-    console.log("10. ✓ /api/save-extra KV 云端持久化、自定义 local-* 路由与删除防复活校验通过");
+
+    // 10.1 KV 同步状态条与跨设备 SSR 渲染校验
+    const kvOnHtml = renderDashboardHtml({
+      subUrl: "http://localhost/sub", b64SubUrl: "http://localhost/sub?b64=1", nodes: [], targetUrl: "", sourceDate: "20261220",
+      isToday: true, mode: "auto", type: "clash", extraViews: savedViews, activeTab: "sub-1", kvBound: true
+    });
+    assert(kvOnHtml.includes('id="extraSyncStatus"') && kvOnHtml.includes("已绑定 <code>PARSEFREE_KV</code>"), "kvBound=true 应显示已绑定状态条");
+    new vm.Script(kvOnHtml.match(/<script>([\s\S]*?)<\/script>/)[1]);
+
+    const kvOffHtml = renderDashboardHtml({
+      subUrl: "http://localhost/sub", b64SubUrl: "http://localhost/sub?b64=1", nodes: [], targetUrl: "", sourceDate: "20261220",
+      isToday: true, mode: "auto", type: "clash", extraViews: savedViews, activeTab: "sub-1", kvBound: false
+    });
+    assert(kvOffHtml.includes('id="extraSyncStatus"') && kvOffHtml.includes("未绑定") && kvOffHtml.includes("PARSEFREE_KV"), "kvBound=false 应显示未绑定警告条");
+    new vm.Script(kvOffHtml.match(/<script>([\s\S]*?)<\/script>/)[1]);
+
+    const ssrKvRes = await worker.fetch(new Request("http://localhost/?tab=sub-1&provider=none", { headers: { "user-agent": "Mozilla/5.0" } }), kvEnv, wm.ctx);
+    assert.strictEqual(ssrKvRes.status, 200);
+    const ssrKvHtml = await ssrKvRes.text();
+    assert(ssrKvHtml.includes("已绑定 <code>PARSEFREE_KV</code>") && ssrKvHtml.includes("我的机场"), "绑定 KV 时换设备 SSR 应直接返回已保存的订阅");
+    console.log("10. ✓ /api/save-extra KV 云端持久化、自定义 local-* 路由、删除防复活与 KV 同步状态条校验通过");
   } finally {
     globalThis.fetch = origFetch;
   }

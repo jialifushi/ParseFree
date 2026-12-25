@@ -6,6 +6,11 @@ compatibility_date = "2024-01-01"
 [triggers]
 crons = ["*/15 * * * *"]
 
+# 跨设备保存独立订阅（HOS WARP / 自定义订阅）需绑定 KV：
+# [[kv_namespaces]]
+# binding = "PARSEFREE_KV"
+# id = "你的KV命名空间ID"
+
 # 可选的环境变量配置
 # [vars]
 # AUTH_PASSWORD = "your_secret_password"

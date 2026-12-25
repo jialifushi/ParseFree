@@ -58,7 +58,7 @@ export function renderExtraTabButtons(extraViews = [], activeTab = "main") {
 }
 
 /** 渲染独立订阅多 Tab 面板 HTML */
-export function renderExtraTabHtml(extraViews = [], activeTab = "main") {
+export function renderExtraTabHtml(extraViews = [], activeTab = "main", kvBound = false) {
   const list = Array.isArray(extraViews) && extraViews.length > 0 ? extraViews : [{ id: "sub-1", name: "HOS WARP", configured: false, nodes: [] }];
   const extraView = list.find(v => v.id === activeTab) || list[0];
   const name = extraView.name || "HOS WARP";
@@ -109,6 +109,11 @@ export function renderExtraTabHtml(extraViews = [], activeTab = "main") {
           <button type="button" class="btn btn-default" style="padding:6px 12px;font-size:12px;" onclick="toggleBatchImport()">批量导入多条链接</button>
           <button type="button" class="btn btn-default" style="padding:6px 12px;font-size:12px;" onclick="fetchAllExtraTabs()">一键拉取全部订阅</button>
         </div>
+      </div>
+      <div id="extraSyncStatus" style="${kvBound ? "background:#f0f9eb;border:1px solid #e1f3d8;color:#67c23a;" : "background:#fdf6ec;border:1px solid #faecd8;color:#e6a23c;"}border-radius:4px;padding:8px 12px;font-size:12px;margin-top:10px;line-height:1.6;">
+        ${kvBound
+          ? "✓ <strong>云端同步：</strong>已绑定 <code>PARSEFREE_KV</code>，点击【保存订阅配置】后跨设备、客户端订阅链接与定时任务全部生效（KV 全球同步约需 1 分钟）。"
+          : "⚠ <strong>云端同步：未绑定 <code>PARSEFREE_KV</code></strong> —— 当前订阅只保存在本浏览器，换设备/换浏览器不会出现。跨设备方法任选其一：① Cloudflare 控制台 → Workers &amp; Pages → 你的项目 → 设置 → 绑定 → 添加 KV 命名空间，变量名填 <code>PARSEFREE_KV</code>，然后重新部署；② 点【复制 EXTRA_SUBS_JSON】，把内容粘到环境变量 <code>EXTRA_SUBS_JSON</code>，然后重新部署。"}
       </div>
       <div id="batchImportBox" style="display:none;margin-top:12px;padding-top:12px;border-top:1px solid var(--el-border-light);">
         <div class="meta-label">每行一条订阅链接，支持 <code>名称|https://...</code> 或纯 <code>https://...</code>（自动生成独立 Tab 并依次拉取）：</div>
@@ -164,7 +169,7 @@ export function renderExtraTabHtml(extraViews = [], activeTab = "main") {
         <div><div class="meta-label">普通节点前缀 (可选，默认留空保留原名)：</div><input type="text" class="input-control" id="extraPrefixInput" value="${escapeHtmlAttr(prefix)}" placeholder="留空则完全保持原始名称" style="width:100%;"></div>
       </div>
       <div style="background:#f0f9eb;border:1px solid #e1f3d8;border-radius:4px;padding:8px 12px;font-size:12px;color:#67c23a;margin-bottom:12px;line-height:1.5;">
-        <strong>统一保存说明：</strong>点击【保存订阅配置】即可保存当前全部订阅的名称、链接、日期模式、模拟 UA、定时与重命名设置。已绑定 <code>PARSEFREE_KV</code> 自动同步云端（跨设备、客户端链接与定时任务全生效）；未绑定时本机持久生效，也可复制 <code>EXTRA_SUBS_JSON</code> 粘贴到 CF 环境变量。
+        点击【保存订阅配置】保存当前全部订阅的名称、链接、日期模式、模拟 UA、定时与重命名设置。
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <button type="button" class="btn btn-primary" onclick="saveExtraConfig()">保存订阅配置</button>

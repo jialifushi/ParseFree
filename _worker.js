@@ -2285,7 +2285,7 @@ function renderExtraTabButtons(extraViews = [], activeTab = "main") {
 }
 
 /** 渲染独立订阅多 Tab 面板 HTML */
-function renderExtraTabHtml(extraViews = [], activeTab = "main") {
+function renderExtraTabHtml(extraViews = [], activeTab = "main", kvBound = false) {
   const list = Array.isArray(extraViews) && extraViews.length > 0 ? extraViews : [{ id: "sub-1", name: "HOS WARP", configured: false, nodes: [] }];
   const extraView = list.find(v => v.id === activeTab) || list[0];
   const name = extraView.name || "HOS WARP";
@@ -2336,6 +2336,11 @@ function renderExtraTabHtml(extraViews = [], activeTab = "main") {
           <button type="button" class="btn btn-default" style="padding:6px 12px;font-size:12px;" onclick="toggleBatchImport()">批量导入多条链接</button>
           <button type="button" class="btn btn-default" style="padding:6px 12px;font-size:12px;" onclick="fetchAllExtraTabs()">一键拉取全部订阅</button>
         </div>
+      </div>
+      <div id="extraSyncStatus" style="${kvBound ? "background:#f0f9eb;border:1px solid #e1f3d8;color:#67c23a;" : "background:#fdf6ec;border:1px solid #faecd8;color:#e6a23c;"}border-radius:4px;padding:8px 12px;font-size:12px;margin-top:10px;line-height:1.6;">
+        ${kvBound
+          ? "✓ <strong>云端同步：</strong>已绑定 <code>PARSEFREE_KV</code>，点击【保存订阅配置】后跨设备、客户端订阅链接与定时任务全部生效（KV 全球同步约需 1 分钟）。"
+          : "⚠ <strong>云端同步：未绑定 <code>PARSEFREE_KV</code></strong> —— 当前订阅只保存在本浏览器，换设备/换浏览器不会出现。跨设备方法任选其一：① Cloudflare 控制台 → Workers &amp; Pages → 你的项目 → 设置 → 绑定 → 添加 KV 命名空间，变量名填 <code>PARSEFREE_KV</code>，然后重新部署；② 点【复制 EXTRA_SUBS_JSON】，把内容粘到环境变量 <code>EXTRA_SUBS_JSON</code>，然后重新部署。"}
       </div>
       <div id="batchImportBox" style="display:none;margin-top:12px;padding-top:12px;border-top:1px solid var(--el-border-light);">
         <div class="meta-label">每行一条订阅链接，支持 <code>名称|https://...</code> 或纯 <code>https://...</code>（自动生成独立 Tab 并依次拉取）：</div>
@@ -2391,7 +2396,7 @@ function renderExtraTabHtml(extraViews = [], activeTab = "main") {
         <div><div class="meta-label">普通节点前缀 (可选，默认留空保留原名)：</div><input type="text" class="input-control" id="extraPrefixInput" value="${escapeHtmlAttr(prefix)}" placeholder="留空则完全保持原始名称" style="width:100%;"></div>
       </div>
       <div style="background:#f0f9eb;border:1px solid #e1f3d8;border-radius:4px;padding:8px 12px;font-size:12px;color:#67c23a;margin-bottom:12px;line-height:1.5;">
-        <strong>统一保存说明：</strong>点击【保存订阅配置】即可保存当前全部订阅的名称、链接、日期模式、模拟 UA、定时与重命名设置。已绑定 <code>PARSEFREE_KV</code> 自动同步云端（跨设备、客户端链接与定时任务全生效）；未绑定时本机持久生效，也可复制 <code>EXTRA_SUBS_JSON</code> 粘贴到 CF 环境变量。
+        点击【保存订阅配置】保存当前全部订阅的名称、链接、日期模式、模拟 UA、定时与重命名设置。
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <button type="button" class="btn btn-primary" onclick="saveExtraConfig()">保存订阅配置</button>
@@ -2428,13 +2433,13 @@ function renderExtraTabHtml(extraViews = [], activeTab = "main") {
  * 支持单订阅多行粘贴多条链接、节点明细内多链接快速切换预览、本地持久化 (pf_extra_subs) 与批量导入
  */
 
-function renderExtraTabScript(extraViews = [], activeTab = "main") {
+function renderExtraTabScript(extraViews = [], activeTab = "main", kvBound = false) {
   const safeJson = JSON.stringify(Array.isArray(extraViews) ? extraViews : []).replace(/</g, "\\u003c");
   const safeActive = JSON.stringify(String(activeTab || "main")).replace(/</g, "\\u003c");
   return `
     const serverExtraSubs = ${safeJson};
     const EXTRA_URL_KEYS = ["extra_url", "extra_name", "extra_time", "extra_schedule", "extra_mode", "extra_ua", "extra_first_name", "extra_prefix", "extra_refresh"];
-    const AUTH_QUERY_KEYS = ["token", "key", "auth", "pwd", "password", "user", "username"];
+    const AUTH_QUERY_KEYS = ["token", "key", "auth", "pwd", "password", "user", "username"]; const serverKvBound = ${kvBound ? "true" : "false"};
     let activeTabId = ${safeActive}, activeSourceIdx = 0;
     let activeExtraId = (activeTabId !== "main" && serverExtraSubs.some(s => s.id === activeTabId)) ? activeTabId : (serverExtraSubs[0]?.id || "sub-1");
     let extraSubs = [], extraLeftSec = Number(document.getElementById("extraCountdownBox")?.dataset?.sec || 0);
@@ -2634,8 +2639,8 @@ function renderExtraTabScript(extraViews = [], activeTab = "main") {
       try {
         const d = await syncExtraSubsToServer();
         if (d.kvBound) { extraSubs.forEach(x => { x.fromKv = true; x.localModified = false; }); persistExtraSubs(); renderActiveExtraPanel(); showToast("✓ 已保存订阅【" + s.name + "】并同步至云端 KV"); }
-        else showToast("✓ 已保存订阅【" + s.name + "】至本地（绑定 KV 可同步云端与定时）");
-      } catch (e) { showToast("✓ 已保存订阅【" + s.name + "】至本地浏览器"); }
+        else alert("已保存订阅【" + s.name + "】到本浏览器。\\n注意：当前未绑定 PARSEFREE_KV，换设备不会出现。请按页面顶部橙色提示绑定 KV，或复制 EXTRA_SUBS_JSON 填入环境变量。");
+      } catch (e) { if (!serverKvBound) alert("已保存订阅【" + s.name + "】到本浏览器。\\n注意：当前未绑定 PARSEFREE_KV，换设备不会出现。请按页面顶部橙色提示绑定 KV，或复制 EXTRA_SUBS_JSON 填入环境变量。"); else showToast("✓ 已保存订阅【" + s.name + "】至本地浏览器"); }
     }
     function addExtraTab() {
       const id = "local-" + Date.now(); extraSubs.push(makeEmptySub(id, "新订阅 " + (extraSubs.length + 1), false));
@@ -2735,7 +2740,7 @@ function renderDashboardHtml({
   subUrl, b64SubUrl, nodes, targetUrl, sourceDate, isToday, mode, type,
   authInfo = {}, renameOptions = {}, retryMinutes = 10, statusMsg = "",
   timing = {}, barkConfig = {}, provider = "all", selectedProviders = ["datiya", "v2clash"], isDisabled = false, providerSources = [],
-  extraViews = [], extraView = null, activeTab = "main"
+  extraViews = [], extraView = null, activeTab = "main", kvBound = false
 }) {
   const views = Array.isArray(extraViews) && extraViews.length > 0 ? extraViews : (extraView ? [extraView] : [{ id: "sub-1", name: "HOS WARP", configured: false, nodes: [] }]);
   const normalizedTab = activeTab === "extra" ? (views[0]?.id || "sub-1") : (activeTab || "main");
@@ -2920,7 +2925,7 @@ function renderDashboardHtml({
     <!-- 6. 节点列表预览卡片 -->
     ${renderMainNodePreviewCardHtml(nodes, providerSources, isDisabled)}
     </div>
-    <div id="tabPanelExtra" style="${isExtraActive ? "" : "display:none;"}">${renderExtraTabHtml(views, normalizedTab)}</div>
+    <div id="tabPanelExtra" style="${isExtraActive ? "" : "display:none;"}">${renderExtraTabHtml(views, normalizedTab, kvBound)}</div>
   </div>
 
   <script>
@@ -3004,7 +3009,7 @@ function renderDashboardHtml({
     const applyInterval = () => { const val = document.getElementById("intervalInput").value.trim(); const u = new URL(window.location.href); if (val) u.searchParams.set("retry_interval", val); window.location.href = u.toString(); };
     const applyRenameOptions = () => { const fn = document.getElementById("firstNameInput").value.trim(), p = document.getElementById("prefixInput").value, u = new URL(window.location.href); if (fn) u.searchParams.set("first_name", fn); else u.searchParams.delete("first_name"); if (p) u.searchParams.set("prefix", p); else u.searchParams.delete("prefix"); window.location.href = u.toString(); };
     ${renderMainPreviewScript(nodes, providerSources)}
-    ${renderExtraTabScript(views, normalizedTab)}
+    ${renderExtraTabScript(views, normalizedTab, kvBound)}
   </script>
 </body>
 </html>`;
@@ -3509,7 +3514,8 @@ export default {
         isDisabled: Boolean(data.isDisabled),
         providerSources: renamedProviderSources,
         extraViews,
-        activeTab
+        activeTab,
+        kvBound: Boolean((env.PARSEFREE_KV || env.KV) && typeof (env.PARSEFREE_KV || env.KV).put === "function")
       });
 
       const response = new Response(html, {
